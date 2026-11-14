@@ -10,6 +10,12 @@ const hypr = @import("hypr.zig");
 const netlink = @import("netlink.zig");
 const sched_mod = @import("sched.zig");
 const anim = @import("anim.zig");
+const c = @import("c");
+const bus_mod = @import("bus.zig");
+const app_mod = @import("app.zig");
+
+/// Scheduler job index used for sd-bus timeouts.
+const bus_job = sched_mod.max_jobs - 1;
 
 pub const Tag = enum(u64) {
     wayland,
@@ -27,6 +33,8 @@ pub const Tag = enum(u64) {
 
 /// SIGRTMIN+1 (glibc reserves 32/33; RTMIN = 34).
 const test_hover_sig: linux.SIG = @enumFromInt(35);
+const test_up_sig: linux.SIG = @enumFromInt(36);
+const test_down_sig: linux.SIG = @enumFromInt(37);
 
 const LineCtx = struct { s: *Sources, a: *App };
 
@@ -64,6 +72,11 @@ pub const Sources = struct {
     flash_cycle: u32 = 0,
     stat_flips: u64 = 0,
 
+    // PipeWire and D-Bus
+    pw: ?*c.struct_bar_pw = null,
+    bus: bus_mod.Bus = .{},
+    bus_ok: bool = false,
+
     pub fn init(self: *Sources, a: *App) !void {
         if (!self.signals_ready) {
             var set = linux.sigemptyset();
@@ -74,8 +87,10 @@ pub const Sources = struct {
             for ([_]linux.SIG{ .TERM, .INT, .HUP, .USR1, .USR2, .CHLD }) |sg| linux.sigaddset(&fdset, sg);
             if (sys.env("BAR_TEST") != null) {
                 // Test hooks (measurements): SIGRTMIN+1 toggles hover on BAR_TEST_HOVER.
-                linux.sigaddset(&set, test_hover_sig);
-                linux.sigaddset(&fdset, test_hover_sig);
+                for ([_]linux.SIG{ test_hover_sig, test_up_sig, test_down_sig }) |sg| {
+                    linux.sigaddset(&set, sg);
+                    linux.sigaddset(&fdset, sg);
+                }
                 _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
             }
             self.sigfd = @intCast(try sys.check(linux.signalfd(-1, &fdset, linux.SFD.NONBLOCK | linux.SFD.CLOEXEC)));
@@ -110,6 +125,8 @@ pub const Sources = struct {
         if (want_uevent) self.ueventInit(a);
         if (want_rtnl) self.rtnlInit(a);
         self.startPollers(a);
+        self.pwInit(a);
+        self.busInit(a);
 
         // Clock: only if a clock module exists.
         for (a.modules) |*m| if (m.spec.kind == .clock) {
@@ -129,8 +146,19 @@ pub const Sources = struct {
         for (a.modules) |*m| switch (m.spec.kind) {
             .cpu => M.cpu.stop(m),
             .memory => M.memory.stop(m),
+            .backlight => M.backlight.stop(m),
             else => {},
         };
+        if (self.pw) |p| {
+            a.epoll.remove(c.bar_pw_fd(p));
+            c.bar_pw_destroy(p);
+            self.pw = null;
+        }
+        if (self.bus_ok) {
+            a.epoll.remove(self.bus.fd());
+            self.bus.deinit();
+            self.bus_ok = false;
+        }
         inline for (.{ "rtnl_fd", "uevent_fd" }) |name| {
             if (@field(self, name) >= 0) {
                 a.epoll.remove(@field(self, name));
@@ -173,6 +201,8 @@ pub const Sources = struct {
             .uevent => self.ueventRead(a),
             .sched => self.onSched(a),
             .flash => self.onFlash(a),
+            .pw => self.pwRead(a),
+            .bus => self.busRead(a),
             else => {},
         }
     }
@@ -278,7 +308,113 @@ pub const Sources = struct {
     }
 
     fn onBacklightUevent(self: *Sources, a: *App, u: *const netlink.Uevent) void {
-        _ = .{ self, a, u };
+        _ = self;
+        var cx = a.ctx();
+        for (a.modules) |*m| if (m.spec.kind == .backlight and M.backlight.matches(m, u.devpath)) M.backlight.refresh(m, &cx);
+    }
+
+    // ---------------------------------------------------------------- PipeWire
+
+    fn pwInit(self: *Sources, a: *App) void {
+        for (a.modules) |*m| if (m.spec.kind == .volume) {
+            self.pw = c.bar_pw_new(onPw, self) orelse {
+                sys.warn("PipeWire unavailable: volume hidden", .{});
+                return;
+            };
+            a.epoll.add(c.bar_pw_fd(self.pw), @intFromEnum(Tag.pw)) catch {};
+            // Let the registry/metadata round trips complete before the first frame.
+            var i: usize = 0;
+            while (i < 20) : (i += 1) {
+                var pfd = [1]linux.pollfd{.{ .fd = c.bar_pw_fd(self.pw), .events = linux.POLL.IN, .revents = 0 }};
+                if (linux.poll(&pfd, 1, 15) == 0) break;
+                _ = c.bar_pw_dispatch(self.pw);
+            }
+            return;
+        };
+    }
+
+    fn onPw(data: ?*anyopaque, available: c_int, pct: c_int, muted: c_int) callconv(.c) void {
+        _ = data;
+        const a = app_mod.app;
+        a.tick();
+        var cx = a.ctx();
+        for (a.modules) |*m| if (m.spec.kind == .volume) M.volume.set(m, &cx, available != 0, pct, muted != 0);
+        a.touch();
+    }
+
+    fn pwRead(self: *Sources, a: *App) void {
+        const p = self.pw orelse return;
+        if (c.bar_pw_dispatch(p) < 0) {
+            sys.warn("PipeWire connection lost: volume hidden", .{});
+            a.epoll.remove(c.bar_pw_fd(p));
+            c.bar_pw_destroy(p);
+            self.pw = null;
+            var cx = a.ctx();
+            for (a.modules) |*m| if (m.spec.kind == .volume) m.setAvailable(&cx, false);
+            a.touch();
+        }
+    }
+
+    // ---------------------------------------------------------------- D-Bus
+
+    fn busInit(self: *Sources, a: *App) void {
+        var want_pp = false;
+        var want_bl = false;
+        for (a.modules) |*m| switch (m.spec.kind) {
+            .power_profile => want_pp = true,
+            .backlight => want_bl = true,
+            else => {},
+        };
+        if (want_bl) {
+            a.tick();
+            var cx = a.ctx();
+            for (a.modules) |*m| if (m.spec.kind == .backlight) M.backlight.start(m, &cx);
+        }
+        if (!want_pp and !want_bl) return;
+        self.bus.init() catch {
+            sys.warn("system D-Bus unavailable: power profile hidden, brightness read-only", .{});
+            return;
+        };
+        self.bus_ok = true;
+        self.bus.on_profile = onProfile;
+        self.bus.ctx = self;
+        a.epoll.add(self.bus.fd(), @intFromEnum(Tag.bus)) catch {};
+        if (want_pp) self.bus.watchProfiles();
+        // Answer the initial Get before the first frame (a few ms).
+        var i: usize = 0;
+        while (i < 10 and want_pp and !self.bus.profile_ok) : (i += 1) {
+            var pfd = [1]linux.pollfd{.{ .fd = self.bus.fd(), .events = linux.POLL.IN, .revents = 0 }};
+            if (linux.poll(&pfd, 1, 20) == 0) break;
+            self.bus.process();
+        }
+        self.busUpdate(a);
+    }
+
+    fn onProfile(ctx: ?*anyopaque, p: ?bus_mod.Profile) void {
+        _ = ctx;
+        const a = app_mod.app;
+        a.tick();
+        var cx = a.ctx();
+        for (a.modules) |*m| if (m.spec.kind == .power_profile) M.power_profile.set(m, &cx, p);
+        a.touch();
+    }
+
+    fn busRead(self: *Sources, a: *App) void {
+        if (!self.bus_ok) return;
+        self.bus.process();
+        self.busUpdate(a);
+    }
+
+    /// Keep epoll interest and the timeout job in sync with sd-bus.
+    fn busUpdate(self: *Sources, a: *App) void {
+        if (!self.bus_ok) return;
+        a.epoll.modify(self.bus.fd(), @intFromEnum(Tag.bus), self.bus.events()) catch {};
+        if (self.bus.timeoutMs()) |t| {
+            const now = sys.monotonicMs();
+            self.sched.stop(bus_job);
+            self.sched.soon(bus_job, if (t > now) t - now else 0, now);
+        } else self.sched.stop(bus_job);
+        self.armSched();
     }
 
     // ---------------------------------------------------------------- polling
@@ -318,8 +454,9 @@ pub const Sources = struct {
         var cx = a.ctx();
         var due: [sched_mod.max_jobs]bool = undefined;
         _ = self.sched.takeDue(sys.monotonicMs(), 50, &due);
+        if (due[bus_job]) self.busRead(a);
         for (a.modules, 0..) |*m, i| {
-            if (i >= due.len or !due[i]) continue;
+            if (i >= due.len or i == bus_job or !due[i]) continue;
             switch (m.spec.kind) {
                 .cpu => M.cpu.poll(m, &cx),
                 .memory => M.memory.poll(m, &cx),
@@ -481,6 +618,8 @@ pub const Sources = struct {
                 @intFromEnum(linux.SIG.USR1) => a.logStats(),
                 @intFromEnum(linux.SIG.CHLD) => reap(),
                 @intFromEnum(test_hover_sig) => a.testHover(),
+                @intFromEnum(test_up_sig) => a.testAction(3),
+                @intFromEnum(test_down_sig) => a.testAction(4),
                 else => {},
             }
         }
@@ -504,15 +643,51 @@ pub const Sources = struct {
         self.hyprDispatch("dispatch hl.dsp.focus({{ workspace = \"{s}\" }})", .{sel});
     }
     pub fn volumeStep(self: *Sources, step: i8) void {
-        _ = .{ self, step };
+        const p = self.pw orelse return;
+        const a = app_mod.app;
+        for (a.modules) |*m| if (m.spec.kind == .volume and m.available) {
+            const target = M.volume.stepTarget(m.st.volume.pct, step, m.spec.spec.volume.max_volume);
+            if (target != m.st.volume.pct) {
+                c.bar_pw_set_volume(p, target);
+                // Show it now; PipeWire's Props event confirms a moment later.
+                a.tick();
+                var cx = a.ctx();
+                M.volume.set(m, &cx, true, target, m.st.volume.muted);
+                a.touch();
+            }
+            return;
+        };
     }
     pub fn toggleMute(self: *Sources) void {
-        _ = self;
+        const p = self.pw orelse return;
+        const a = app_mod.app;
+        for (a.modules) |*m| if (m.spec.kind == .volume and m.available) {
+            c.bar_pw_set_mute(p, @intFromBool(!m.st.volume.muted));
+            return;
+        };
     }
     pub fn brightnessStep(self: *Sources, step: i8) void {
-        _ = .{ self, step };
+        if (!self.bus_ok) return;
+        const a = app_mod.app;
+        for (a.modules) |*m| if (m.spec.kind == .backlight and m.available) {
+            const s = &m.st.backlight;
+            const raw = M.backlight.stepRaw(s.cur, s.max, step);
+            if (raw == s.cur) return;
+            var dev: [64]u8 = undefined;
+            const z = std.fmt.bufPrintSentinel(&dev, "{s}", .{m.spec.spec.backlight.device}, 0) catch return;
+            self.bus.setBrightness(z.ptr, raw);
+            s.cur = raw;
+            a.tick();
+            var cx = a.ctx();
+            M.backlight.render(m, &cx);
+            a.touch();
+            self.busUpdate(a);
+            return;
+        };
     }
     pub fn cycleProfile(self: *Sources) void {
-        _ = self;
+        if (!self.bus_ok or !self.bus.profile_ok) return;
+        self.bus.setProfile(bus_mod.nextProfile(self.bus.profile, self.bus.have_perf));
+        self.busUpdate(app_mod.app);
     }
 };

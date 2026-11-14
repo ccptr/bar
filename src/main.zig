@@ -130,5 +130,7 @@ test {
     _ = @import("modules/stat.zig");
     _ = @import("modules/battery.zig");
     _ = @import("modules/network.zig");
+    _ = @import("modules/backlight.zig");
+    _ = @import("bus.zig");
     _ = @import("hypr.zig");
 }

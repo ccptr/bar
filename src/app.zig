@@ -247,7 +247,7 @@ pub const App = struct {
         var cx = self.ctx();
         for (self.modules) |*m| {
             if (m.spec.kind == .clock) M.clock.update(m, &cx);
-            if (sys.env("BAR_DEMO") != null and m.spec.kind != .network and m.spec.kind != .cpu and m.spec.kind != .memory and m.spec.kind != .battery) @import("demo.zig").fill(m, &cx);
+            if (sys.env("BAR_DEMO") != null and m.spec.kind == .submap) @import("demo.zig").fill(m, &cx);
             m.computeMaxWidth(&self.fonts);
         }
     }
@@ -741,6 +741,12 @@ pub const App = struct {
             m.setHover(&cx, !m.hovered);
             self.need_flush = true;
         };
+    }
+
+    /// Test hook: run an action slot (3 = scroll up, 4 = scroll down) of BAR_TEST_HOVER.
+    pub fn testAction(self: *App, slot: usize) void {
+        const name = sys.env("BAR_TEST_HOVER") orelse "cpu";
+        for (self.modules) |*m| if (std.mem.eql(u8, m.spec.name, name)) self.runAction(m, m.spec.actions[slot]);
     }
 
     // ================================================================ input
