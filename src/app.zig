@@ -39,13 +39,8 @@ pub const Output = struct {
     }
 };
 
-pub const Slot = struct {
-    x: i32 = 0,
-    y: i32 = 0,
-    w: i32 = 0,
-    h: i32 = 0,
-    visible: bool = false,
-};
+const layout_mod = @import("layout.zig");
+pub const Slot = layout_mod.Slot;
 
 pub const Bar = struct {
     output: *Output,
@@ -562,45 +557,13 @@ pub const App = struct {
         const cfg = &self.loaded.raw;
         const edge: i32 = @as(i32, cfg.bar.edge_padding) * s;
         const gap: i32 = @as(i32, cfg.pill.gap) * s;
-        const base_y = self.pillY(b);
-        const pill_h = self.pillHeightPx();
+        var items: [64]layout_mod.Item = undefined;
         var new: [64]Slot = undefined;
         const n = self.modules.len;
         for (self.modules, 0..) |*m, i| {
-            const mh = m.px(m.style().height);
-            new[i] = .{ .visible = m.visible, .w = m.widthNow(self.now), .h = mh, .y = base_y + @divTrunc(pill_h - mh, 2) };
-            if (new[i].w <= 0) new[i].visible = false;
+            items[i] = .{ .side = m.spec.side, .visible = m.visible, .w = m.widthNow(self.now), .h = m.px(@as(i32, m.style().height)) };
         }
-        // Left
-        var x = edge;
-        for (self.modules, 0..) |*m, i| if (m.spec.side == .left and new[i].visible) {
-            new[i].x = x;
-            x += new[i].w + gap;
-        };
-        // Right (right-to-left)
-        x = b.w - edge;
-        var i: usize = n;
-        while (i > 0) {
-            i -= 1;
-            const m = &self.modules[i];
-            if (m.spec.side != .right or !new[i].visible) continue;
-            x -= new[i].w;
-            new[i].x = x;
-            x -= gap;
-        }
-        // Center
-        var total: i32 = 0;
-        var count: i32 = 0;
-        for (self.modules, 0..) |*m, k| if (m.spec.side == .center and new[k].visible) {
-            total += new[k].w;
-            count += 1;
-        };
-        if (count > 0) total += gap * (count - 1);
-        x = @divTrunc(b.w - total, 2);
-        for (self.modules, 0..) |*m, k| if (m.spec.side == .center and new[k].visible) {
-            new[k].x = x;
-            x += new[k].w + gap;
-        };
+        layout_mod.compute(items[0..n], .{ .bar_w = b.w, .edge = edge, .gap = gap, .row_y = self.pillY(b), .row_h = self.pillHeightPx() }, new[0..n]);
 
         const sub = self.useSubsurfaces();
         var main_damage: Box = .{};
@@ -731,6 +694,10 @@ pub const App = struct {
         const self = app;
         c.wl_callback_destroy(cb);
         s.frame_cb = null;
+        if (self.stat_frames == 0 and sys.env("BAR_TIMING") != null) {
+            const mono: u32 = @truncate(sys.monotonicMs());
+            sys.info("frame time {d} vs CLOCK_MONOTONIC {d} (diff {d} ms)", .{ time, mono, @as(i32, @bitCast(mono -% time)) });
+        }
         self.now = time;
         self.stat_frames += 1;
         if (s.pacer.shouldRender(time)) {
@@ -763,6 +730,17 @@ pub const App = struct {
             for (b.pills) |*p| commits += p.commits;
         };
         sys.info("stats: frame callbacks {d} (skipped by fps cap {d}), module renders {d}, commits {d}", .{ self.stat_frames, self.stat_frame_skips, self.stat_renders, commits });
+    }
+
+    /// Test hook: toggle hover on the module named by BAR_TEST_HOVER (default "cpu").
+    pub fn testHover(self: *App) void {
+        const name = sys.env("BAR_TEST_HOVER") orelse "cpu";
+        self.tick();
+        var cx = self.ctx();
+        for (self.modules) |*m| if (std.mem.eql(u8, m.spec.name, name)) {
+            m.setHover(&cx, !m.hovered);
+            self.need_flush = true;
+        };
     }
 
     // ================================================================ input
@@ -815,10 +793,7 @@ pub const App = struct {
 
     fn hitTest(self: *App) ?usize {
         const b = self.ptr.bar orelse return null;
-        for (b.slots, 0..) |sl, k| {
-            if (sl.visible and self.ptr.x >= sl.x and self.ptr.x < sl.x + sl.w) return k;
-        }
-        return null;
+        return layout_mod.hit(b.slots, self.ptr.x);
     }
 
     fn setHover(self: *App, hit: ?usize, rel_x: i32) void {

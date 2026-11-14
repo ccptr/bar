@@ -123,4 +123,7 @@ test {
     _ = @import("render.zig");
     _ = @import("surface.zig");
     _ = @import("modules/clock.zig");
+    _ = @import("json.zig");
+    _ = @import("layout.zig");
+    _ = @import("hypr.zig");
 }
