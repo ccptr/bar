@@ -1,0 +1,396 @@
+// bar: every option with its built-in default (the "Ember" theme).
+//
+// Copy only what you want to change into ~/.config/bar/config.zon; unspecified fields
+// keep these defaults. Unknown fields are rejected with file:line:column.
+// Reload a running bar with:  pkill -USR2 -x bar
+//
+// Colors: a palette name (ink, base, raised, line, text, subtle, dim, ember, gold, rose,
+// sage, sky, lilac, or one from colors.extra) or "#rrggbb" / "#rrggbbaa".
+//
+// Format strings: "{placeholder}" inserts a value, "{placeholder:color}" colors it,
+// "{:color}" starts a color span, "{:}" ends it, "{{" / "}}" are literal braces.
+//
+// Actions (on_click, on_click_right, on_click_middle, on_scroll_up, on_scroll_down):
+//   .none, .{ .spawn = "cmd args" } (no shell; quotes group words),
+//   .{ .volume_step = 1 }, .{ .brightness_step = -1 }, .toggle_mute,
+//   .cycle_power_profile, .{ .workspace = "e+1" }, .toggle_format
+//
+// Every module also accepts these common fields (defaults shown per module below):
+//   bg, fg, hover_bg   pill background / text / hover colors (null = pill.*)
+//   radius, height, padding   pill geometry (null = pill.*)
+//   pill               draw a pill background
+//   bold               use the bold font
+//   hover              fade to hover_bg under the pointer
+//   max_length         max cells of text, 0 = unlimited (longer text ends in "…")
+//   hide_when_empty    hide when the source is unavailable
+.{
+    .bar = .{
+        .position = .top, // .top or .bottom
+        .layer = .top, // .background, .bottom, .top or .overlay
+        .height = 28, // bar height in px
+        .exclusive = true, // reserve space (exclusive zone = height)
+        .outputs = .{}, // output names, e.g. .{ "eDP-1" }; empty = all outputs
+        .margin = .{ .top = 0, .right = 0, .bottom = 0, .left = 0 }, // layer-surface margins
+        .background = "ink", // bar background (keep opaque: enables the opaque region)
+        .border = .{ .width = 1, .color = "line" }, // border on the edge facing windows
+        .edge_padding = 6, // space between the screen edges and the outer modules
+        .namespace = "bar", // layer-shell namespace (for Hyprland layer rules)
+    },
+
+    .font = .{
+        .regular = "FantasqueSansM Nerd Font Propo:pixelsize=14", // fontconfig pattern for fcft
+        .bold = "FantasqueSansM Nerd Font Propo:pixelsize=14:weight=bold", // bold variant
+        .fallbacks = .{}, // extra fontconfig patterns tried for missing glyphs
+    },
+
+    .colors = .{
+        .ink = "#14141b", // bar background
+        .base = "#1d1d27", // pill background
+        .raised = "#282836", // hover / emphasized
+        .line = "#2a2a3a", // border
+        .text = "#ddd8c4", // normal text
+        .subtle = "#8a8799", // secondary text
+        .dim = "#4a4858", // empty / inactive
+        .ember = "#e9a26b", // accent
+        .gold = "#e7c787", // warning
+        .rose = "#e5707e", // critical / urgent
+        .sage = "#9fc27a", // good / battery
+        .sky = "#82b8d0", // network / cpu
+        .lilac = "#a99ad6", // audio / memory
+        .extra = .{}, // more names: .{ .{ .name = "orange", .value = "#ffa500" } }
+    },
+
+    .pill = .{
+        .radius = 8, // corner radius
+        .height = 22, // pill height
+        .padding = 10, // horizontal padding inside a pill
+        .gap = 4, // space between pills
+        .margin = 3, // distance from the bar's outer edge to the pills
+        .bg = "base", // default pill background
+        .fg = "text", // default text color
+        .hover_bg = "raised", // default hover background
+    },
+
+    .layout = .{
+        .left = .{ "workspaces", "submap" },
+        .center = .{"clock"},
+        .right = .{ "network#vpn", "network", "volume", "backlight", "power_profile", "cpu", "memory", "battery" },
+    },
+
+    .animation = .{
+        .mode = .smooth, // .smooth or .instant (no frame callbacks at all)
+        .fps = 30, // frame-rate cap while animating
+        .subsurfaces = true, // one desync subsurface per pill (false: single surface)
+        .workspace_slide = .{ .ms = 160, .easing = .ease_out }, // active highlight slide
+        .dot_color = .{ .ms = 120, .easing = .ease_out }, // workspace dot state colors
+        .hover = .{ .ms = 100, .easing = .ease_out }, // pill hover fade
+        .state_color = .{ .ms = 200, .easing = .ease_in_out }, // warning / network colors
+        .width = .{ .ms = 120, .easing = .ease_out }, // pill width changes
+        .flash_edge = .{ .ms = 180, .easing = .ease_in_out }, // flash fades; ms caps them (0 = hard flips)
+    },
+
+    .workspaces = .{
+        .persistent = 5, // workspaces 1..N always shown
+        .show_special = false, // show special workspaces
+        .reverse_scroll = false, // swap the scroll directions
+        .icon_active = "\u{f111}", // filled dot
+        .icon_occupied = "\u{f111}", // filled dot
+        .icon_empty = "\u{f10c}", // hollow dot
+        .icon_urgent = "\u{f111}", // filled dot
+        .color_active = "ember",
+        .color_occupied = "subtle",
+        .color_empty = "dim",
+        .color_urgent = "rose",
+        .color_hover = "text", // dot color under the pointer
+        .dot_padding = 6, // horizontal padding around each dot
+        .hover_radius = 6, // radius of the hover highlight
+        .bg = null,
+        .fg = null,
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = 4,
+        .pill = true,
+        .bold = false,
+        .hover = true,
+        .max_length = 0,
+        .hide_when_empty = true,
+        .on_click = .none, // a click always focuses the clicked workspace
+        .on_click_right = .none,
+        .on_click_middle = .none,
+        .on_scroll_up = .{ .workspace = "e-1" },
+        .on_scroll_down = .{ .workspace = "e+1" },
+    },
+
+    .submap = .{
+        .format = "\u{f030c}  {name}", // placeholders: name
+        .bg = "ember",
+        .fg = "ink",
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = null,
+        .pill = true,
+        .bold = true,
+        .hover = false,
+        .max_length = 0,
+        .hide_when_empty = true,
+        .on_click = .none,
+        .on_click_right = .none,
+        .on_click_middle = .none,
+        .on_scroll_up = .none,
+        .on_scroll_down = .none,
+    },
+
+    .clock = .{
+        .format = "{weekday} {day} {month}   {hour}:{minute}", // placeholders: weekday, day, month, mon, year, hour, minute
+        .format_alt = "{year}-{mon}-{day}   {hour}:{minute}", // shown after .toggle_format
+        .bg = null,
+        .fg = null,
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = 12,
+        .pill = false,
+        .bold = true,
+        .hover = false,
+        .max_length = 0,
+        .hide_when_empty = true,
+        .on_click = .toggle_format,
+        .on_click_right = .none,
+        .on_click_middle = .none,
+        .on_scroll_up = .none,
+        .on_scroll_down = .none,
+    },
+
+    .@"network#vpn" = .{
+        .interface = "wg0-mullvad", // up + address: sage lock; up, no address: gold; down: rose
+        .format_wifi = "{icon:sage}",
+        .format_ethernet = "{icon:sage}",
+        .format_linked = "{icon:gold}",
+        .format_disconnected = "{icon:rose}",
+        .icons_wifi = .{"\u{f033e}"},
+        .icon_ethernet = "\u{f033e}", // lock
+        .icon_linked = "\u{f033e}",
+        .icon_disconnected = "\u{f0fc6}", // open lock
+        .interval = 0, // no signal polling
+        .bg = null,
+        .fg = null,
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = 9,
+        .pill = true,
+        .bold = false,
+        .hover = true,
+        .max_length = 0,
+        .hide_when_empty = false, // shown (rose) when the interface is missing
+        .on_click = .{ .spawn = "mullvad reconnect" },
+        .on_click_right = .none,
+        .on_click_middle = .none,
+        .on_scroll_up = .none,
+        .on_scroll_down = .none,
+    },
+
+    .network = .{
+        .interface = null, // null = the interface holding the default route
+        .format_wifi = "{icon:sky}  {essid}", // placeholders: icon, essid, ifname, signal, ipaddr
+        .format_ethernet = "{icon:sky}  wired",
+        .format_linked = "{icon:gold}  no ip",
+        .format_disconnected = "{icon:rose}  offline",
+        .icons_wifi = .{ "\u{f091f}", "\u{f0922}", "\u{f0925}", "\u{f0928}" }, // by signal strength
+        .icon_ethernet = "\u{f0200}",
+        .icon_linked = "\u{f0200}",
+        .icon_disconnected = "\u{f092e}",
+        .interval = 30, // seconds between Wi-Fi signal refreshes (nl80211)
+        .bg = null,
+        .fg = null,
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = null,
+        .pill = true,
+        .bold = false,
+        .hover = true,
+        .max_length = 22, // icon + 2 spaces + ~19 SSID characters
+        .hide_when_empty = true,
+        .on_click = .{ .spawn = "footclient -e nmtui" },
+        .on_click_right = .none,
+        .on_click_middle = .none,
+        .on_scroll_up = .none,
+        .on_scroll_down = .none,
+    },
+
+    .volume = .{
+        .format = "{icon:lilac}  {volume}%", // placeholders: icon, volume
+        .format_muted = "{icon:dim}  muted",
+        .icons = .{ "\u{f057f}", "\u{f0580}", "\u{f057e}" }, // by volume
+        .icon_muted = "\u{f075f}",
+        .max_volume = 100, // scrolling never goes above this
+        .bg = null,
+        .fg = null,
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = null,
+        .pill = true,
+        .bold = false,
+        .hover = true,
+        .max_length = 0,
+        .hide_when_empty = true,
+        .on_click = .{ .spawn = "pavucontrol" },
+        .on_click_right = .toggle_mute,
+        .on_click_middle = .none,
+        .on_scroll_up = .{ .volume_step = 1 },
+        .on_scroll_down = .{ .volume_step = -1 },
+    },
+
+    .backlight = .{
+        .device = "intel_backlight", // /sys/class/backlight/<device>
+        .format = "{icon:gold}  {percent}%", // placeholders: icon, percent
+        .icons = .{ "\u{f00de}", "\u{f00df}", "\u{f00e0}" }, // by brightness
+        .bg = null,
+        .fg = null,
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = null,
+        .pill = true,
+        .bold = false,
+        .hover = true,
+        .max_length = 0,
+        .hide_when_empty = true,
+        .on_click = .none,
+        .on_click_right = .none,
+        .on_click_middle = .none,
+        .on_scroll_up = .{ .brightness_step = 1 }, // via logind SetBrightness, no helper process
+        .on_scroll_down = .{ .brightness_step = -1 },
+    },
+
+    .power_profile = .{
+        .format = "{icon:ember}", // placeholders: icon, profile
+        .icon_performance = "\u{f140b}",
+        .icon_balanced = "\u{f0f85}",
+        .icon_power_saver = "\u{f032a}",
+        .bg_performance = "raised", // pill background in performance mode
+        .bg = null,
+        .fg = null,
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = 9,
+        .pill = true,
+        .bold = false,
+        .hover = true,
+        .max_length = 0,
+        .hide_when_empty = true,
+        .on_click = .cycle_power_profile,
+        .on_click_right = .none,
+        .on_click_middle = .none,
+        .on_scroll_up = .none,
+        .on_scroll_down = .none,
+    },
+
+    .cpu = .{
+        .format = "{icon:sky}  {usage}%", // placeholders: icon, usage
+        .icon = "\u{f035b}",
+        .interval = 10, // seconds between /proc/stat reads
+        .states = .{ .warning = 70, .critical = 90 }, // text color thresholds (null = off)
+        .color_warning = "gold",
+        .color_critical = "rose",
+        .bg = null,
+        .fg = null,
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = null,
+        .pill = true,
+        .bold = false,
+        .hover = true,
+        .max_length = 0,
+        .hide_when_empty = true,
+        .on_click = .{ .spawn = "footclient -e btop" },
+        .on_click_right = .none,
+        .on_click_middle = .none,
+        .on_scroll_up = .none,
+        .on_scroll_down = .none,
+    },
+
+    .memory = .{
+        .format = "{icon:lilac}  {percentage}%", // placeholders: icon, percentage (MemAvailable-based)
+        .icon = "\u{f061a}",
+        .interval = 30, // seconds between /proc/meminfo reads
+        .states = .{ .warning = 75, .critical = 90 },
+        .color_warning = "gold",
+        .color_critical = "rose",
+        .bg = null,
+        .fg = null,
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = null,
+        .pill = true,
+        .bold = false,
+        .hover = true,
+        .max_length = 0,
+        .hide_when_empty = true,
+        .on_click = .{ .spawn = "footclient -e btop" },
+        .on_click_right = .none,
+        .on_click_middle = .none,
+        .on_scroll_up = .none,
+        .on_scroll_down = .none,
+    },
+
+    .battery = .{
+        .bat = "BAT0", // /sys/class/power_supply/<bat>
+        .adapter = "AC", // /sys/class/power_supply/<adapter>
+        // Seconds between battery reads. Each uncached read makes ACPI query the battery
+        // firmware (~10 ms CPU and ~250 ms of waiting on this laptop), so keep it long;
+        // power_supply uevents deliver changes in between at no extra cost.
+        .interval = 60,
+        .format = "{icon:sage}  {capacity}%", // discharging; placeholders: icon, capacity
+        .format_charging = "{icon:sage}  {capacity}%",
+        .format_plugged = "{icon:sage}  {capacity}%",
+        .format_full = "{icon:sage}  full",
+        .icons = .{ "\u{f007a}", "\u{f007c}", "\u{f007e}", "\u{f0080}", "\u{f0079}" }, // by level
+        .icon_charging = "\u{f0084}",
+        .icon_plugged = "\u{f06a5}",
+        .icon_full = "\u{f0079}",
+        .flash = .{
+            .enabled = true, // low-battery flash
+            .ignore_charging = false, // also flash while charging / plugged in
+            .fade_fraction = 0.25, // fade at each flip = this fraction of half a cycle...
+            .fade_max_ms = 180, // ...capped here (and by animation.flash_edge.ms)
+            // Tightest matching tier (capacity <= below) wins. cycle_ms = one full on/off cycle.
+            .tiers = .{
+                .{ .below = 25, .tone = "gold", .cycle_ms = 3000, .icon = null },
+                .{ .below = 20, .tone = "gold", .cycle_ms = 2000, .icon = null },
+                .{ .below = 15, .tone = "rose", .cycle_ms = 1200, .icon = null },
+                .{ .below = 10, .tone = "rose", .cycle_ms = 700, .icon = "\u{f0083}" },
+                .{ .below = 5, .tone = "rose", .cycle_ms = 400, .icon = "\u{f0083}" },
+            },
+        },
+        .bg = null,
+        .fg = null,
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = null,
+        .pill = true,
+        .bold = false,
+        .hover = true,
+        .max_length = 0,
+        .hide_when_empty = true,
+        .on_click = .none,
+        .on_click_right = .none,
+        .on_click_middle = .none,
+        .on_scroll_up = .none,
+        .on_scroll_down = .none,
+    },
+
+    // Extra named instances; the kind is the part before '#'. Put them in the layout.
+    // .instances = .{ .{ .name = "network#eth", .network = .{ .interface = "enp2s0" } } },
+    .instances = .{},
+
+    .watch = false, // reload when the config directory changes (one inotify watch)
+}

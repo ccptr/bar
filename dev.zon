@@ -1,0 +1,6 @@
+// Development config: run next to Waybar at the bottom, without reserving space.
+//   zig build && ./zig-out/bin/bar -c dev.zon
+.{
+    .bar = .{ .position = .bottom, .layer = .overlay, .exclusive = false, .namespace = "bar-dev" },
+    .battery = .{ .flash = .{ .ignore_charging = true } },
+}

@@ -1,0 +1,17 @@
+Protocol XML files used by bar. The build runs wayland-scanner
+(client-header + private-code) on these copies only, so it never reads
+/usr/share and works on machines without the protocol packages installed.
+Generated code is written to the zig cache and is not committed.
+
+Each file is an unmodified copy, license header included.
+
+file                              source                                                      version
+--------------------------------  ----------------------------------------------------------  ---------------------------
+wlr-layer-shell-unstable-v1.xml   /usr/share/wlr-protocols/unstable/                          wlr-protocols r112.a741f0a-1 (interface v5)
+xdg-shell.xml                     /usr/share/wayland-protocols/stable/xdg-shell/              wayland-protocols 1.50-1 (needed: layer-shell references xdg_popup)
+viewporter.xml                    /usr/share/wayland-protocols/stable/viewporter/             wayland-protocols 1.50-1 (crops fixed-size pill buffers to the live width)
+cursor-shape-v1.xml               /usr/share/wayland-protocols/staging/cursor-shape/          wayland-protocols 1.50-1 (sets the pointer cursor without libwayland-cursor)
+tablet-v2.xml                     /usr/share/wayland-protocols/stable/tablet/                 wayland-protocols 1.50-1 (needed: cursor-shape references zwp_tablet_tool_v2)
+
+The core protocol (wl_compositor, wl_shm, wl_seat, ...) is compiled into
+libwayland-client itself, so wayland.xml is not copied.
