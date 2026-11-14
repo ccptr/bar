@@ -7,11 +7,13 @@ const sys = @import("sys.zig");
 const alloc_mod = @import("alloc.zig");
 const App = @import("app.zig").App;
 const Tag = @import("sources.zig").Tag;
+const memtrim = @import("memtrim.zig");
 
 const usage =
-    \\usage: bar [-c CONFIG] [-h]
+    \\usage: bar [-c CONFIG] [--check] [-h]
     \\  -c CONFIG  config file (default: $XDG_CONFIG_HOME/bar/config.zon,
     \\             falling back to ~/.config/bar/config.zon)
+    \\  --check    validate the config and exit (0 = valid)
     \\Reload the config with: pkill -USR2 -x bar
     \\
 ;
@@ -26,9 +28,11 @@ fn defaultConfigPath(buf: []u8) ?[:0]const u8 {
 
 pub fn main(init: std.process.Init.Minimal) !u8 {
     const t_start = sys.monotonicNs();
+    sys.t0_ns = t_start;
     var path_buf: [4096]u8 = undefined;
     var config_path: ?[:0]const u8 = defaultConfigPath(&path_buf);
     var explicit = false;
+    var check = false;
 
     var args = init.args.iterate();
     _ = args.next();
@@ -40,6 +44,8 @@ pub fn main(init: std.process.Init.Minimal) !u8 {
             };
             config_path = p;
             explicit = true;
+        } else if (std.mem.eql(u8, arg, "--check")) {
+            check = true;
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             sys.writeAll(1, usage) catch {};
             return 0;
@@ -48,6 +54,8 @@ pub fn main(init: std.process.Init.Minimal) !u8 {
             return 2;
         }
     }
+
+    if (check) return checkConfig(config_path);
 
     var app: App = undefined;
     app.init(config_path, explicit) catch |e| {
@@ -72,6 +80,13 @@ pub fn main(init: std.process.Init.Minimal) !u8 {
             first_frame_logged = true;
             if (sys.env("BAR_TIMING") != null)
                 sys.info("first frame committed {d} us after start", .{(sys.monotonicNs() - t_start) / 1000});
+            app.trim_pending = true;
+        }
+        if (app.trim_pending) {
+            // Startup is done: release what only loading needed (fonts, caches, heap).
+            app.trim_pending = false;
+            const st = memtrim.trim();
+            if (sys.env("BAR_TIMING") != null) sys.info("trimmed {d} clean file mappings ({d} KiB)", .{ st.mappings, st.kb });
         }
 
         // Debug: nothing may allocate between (re)loads.
@@ -114,6 +129,28 @@ pub fn main(init: std.process.Init.Minimal) !u8 {
     return 0;
 }
 
+fn checkConfig(path: ?[:0]const u8) u8 {
+    const config = @import("config.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    defer arena.deinit();
+    const p = path orelse {
+        sys.info("no config path; the built-in defaults are valid", .{});
+        return 0;
+    };
+    const src = sys.readFileAlloc(arena.allocator(), p, 1 << 20) catch {
+        sys.err("cannot read {s}", .{p});
+        return 1;
+    };
+    var d: config.Diag = .{};
+    const l = config.load(std.heap.c_allocator, arena.allocator(), p, src, &d) catch {
+        sys.err("{s}", .{d.msg});
+        return 1;
+    };
+    for (l.warnings) |w| sys.warn("{s}", .{w});
+    sys.info("{s}: ok ({d} modules)", .{ p, l.modules.len });
+    return 0;
+}
+
 test {
     _ = @import("color.zig");
     _ = @import("anim.zig");
@@ -132,5 +169,6 @@ test {
     _ = @import("modules/network.zig");
     _ = @import("modules/backlight.zig");
     _ = @import("bus.zig");
+    _ = @import("memtrim.zig");
     _ = @import("hypr.zig");
 }

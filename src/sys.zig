@@ -221,3 +221,10 @@ pub fn warn(comptime fmt: []const u8, args: anytype) void {
 pub fn err(comptime fmt: []const u8, args: anytype) void {
     log("error", fmt, args);
 }
+
+/// Startup timeline (BAR_TIMING=1): milliseconds since process start.
+pub var t0_ns: u64 = 0;
+pub fn mark(comptime what: []const u8) void {
+    if (env("BAR_TIMING") == null) return;
+    info("t+{d:.1} ms: " ++ what, .{@as(f64, @floatFromInt(monotonicNs() - t0_ns)) / 1e6});
+}

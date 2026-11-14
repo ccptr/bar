@@ -80,7 +80,7 @@
     .animation = .{
         .mode = .smooth, // .smooth or .instant (no frame callbacks at all)
         .fps = 30, // frame-rate cap while animating
-        .subsurfaces = true, // one desync subsurface per pill (false: single surface)
+        .subsurfaces = false, // one desync subsurface per pill (default: one surface, tight damage; measured cheaper)
         .workspace_slide = .{ .ms = 160, .easing = .ease_out }, // active highlight slide
         .dot_color = .{ .ms = 120, .easing = .ease_out }, // workspace dot state colors
         .hover = .{ .ms = 100, .easing = .ease_out }, // pill hover fade

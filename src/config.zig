@@ -145,8 +145,9 @@ pub const Animation = struct {
     mode: enum { smooth, instant } = .smooth,
     /// Frame-rate cap while animating.
     fps: u16 = 30,
-    /// Give each pill its own desync subsurface (false: one surface with tight damage).
-    subsurfaces: bool = true,
+    /// Give each pill its own desync subsurface. Off by default: on Hyprland 0.57 one
+    /// surface with tight damage measured cheaper (see README, "Measurements").
+    subsurfaces: bool = false,
     workspace_slide: Transition = .{ .ms = 160, .easing = .ease_out },
     dot_color: Transition = .{ .ms = 120, .easing = .ease_out },
     hover: Transition = .{ .ms = 100, .easing = .ease_out },
@@ -358,6 +359,9 @@ pub const Config = struct {
 };
 
 // =============================================================== resolved form
+
+/// Layout arrays and scheduler job slots are fixed-size; the last slots are reserved.
+pub const max_modules = 48;
 
 pub const Kind = enum { workspaces, submap, clock, network, volume, backlight, power_profile, cpu, memory, battery };
 
@@ -1000,6 +1004,7 @@ pub fn resolve(arena: std.mem.Allocator, cfg: Config, path: []const u8, source: 
             try mods.append(arena, try r.module(&cfg, name, pair[1]));
         }
     }
+    if (mods.items.len > max_modules) return r.fail("layout", "too many modules in the layout ({d}, max {d})", .{ mods.items.len, max_modules });
     for (cfg.instances) |inst| {
         const hash = std.mem.indexOfScalar(u8, inst.name, '#') orelse
             return r.fail(inst.name, "instance name '{s}' must look like 'kind#name'", .{inst.name});

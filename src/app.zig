@@ -99,6 +99,8 @@ pub const App = struct {
     fonts_ready: bool = false,
     /// Output scale changed: reload at the end of this iteration.
     pending_reload: bool = false,
+    /// Release startup-only memory after the next flush.
+    trim_pending: bool = false,
     fonts: render.Fonts,
     paint: render.Paint = .{},
     modules: []Module = &.{},
@@ -167,7 +169,9 @@ pub const App = struct {
         self.config_path = config_path;
         self.epoll = try sys.Epoll.init();
 
+        sys.mark("main entered");
         _ = c.fcft_init(c.FCFT_LOG_COLORIZE_AUTO, false, c.FCFT_LOG_CLASS_WARNING);
+        sys.mark("fcft_init");
 
         // Config first: a broken config at startup falls back to the defaults.
         self.arena = .init(self.gpa);
@@ -178,6 +182,7 @@ pub const App = struct {
             break :blk try config.defaults(self.arena.allocator(), &d);
         };
 
+        sys.mark("config loaded");
         self.display = c.wl_display_connect(null) orelse {
             sys.err("cannot connect to the Wayland display", .{});
             return error.NoDisplay;
@@ -195,9 +200,12 @@ pub const App = struct {
         // Second roundtrip: output names/scales.
         if (c.wl_display_roundtrip(self.display) < 0) return error.Wayland;
         self.scale = self.maxScale();
+        sys.mark("wayland globals + outputs");
 
         try self.buildResources();
+        sys.mark("fonts + glyphs + modules");
         try self.src.init(self);
+        sys.mark("sources");
         try self.epoll.add(c.wl_display_get_fd(self.display), @intFromEnum(sources.Tag.wayland));
         self.syncBars();
     }
@@ -234,7 +242,9 @@ pub const App = struct {
         self.opaque_bg = color.isOpaque(l.bar_bg);
         var fbuf: [512]u8 = undefined;
         self.fonts = try render.Fonts.init(l.font_regular, l.font_bold, l.font_fallbacks, @intCast(self.scale), &fbuf);
+        sys.mark("  fonts opened");
         self.fonts.warm(l.glyphs);
+        sys.mark("  glyph cache warmed");
         try self.paint.init();
         const a = self.arena.allocator();
         self.modules = try a.alloc(Module, l.modules.len);
@@ -285,6 +295,7 @@ pub const App = struct {
         self.syncBars();
         self.rebuilt = true;
         self.need_flush = true;
+        self.trim_pending = true;
     }
 
     pub fn deinit(self: *App) void {
@@ -650,7 +661,10 @@ pub const App = struct {
                 const need = m.content_dirty or b.redraw[k] or (surf.frame_due and m.animating());
                 if (!need) continue;
                 const cv = surf.acquire() orelse {
-                    self.need_flush = true; // both buffers busy: retry after a release
+                    // Both buffers busy: keep this bar's redraw flag (content_dirty is
+                    // cleared below) and retry after the compositor releases one.
+                    b.redraw[k] = true;
+                    self.need_flush = true;
                     continue;
                 };
                 if (sub) {

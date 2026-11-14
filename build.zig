@@ -39,6 +39,7 @@ pub fn build(b: *std.Build) void {
         \\#include <fcft/fcft.h>
         \\#include <systemd/sd-bus.h>
         \\#include <spawn.h>
+        \\#include <malloc.h>
         \\#include "pw.h"
         \\
     ) catch @panic("OOM");
@@ -72,10 +73,12 @@ pub fn build(b: *std.Build) void {
 
     const c_mod = translate.createModule();
 
+    const strip = b.option(bool, "strip", "Strip debug info (default: on in release builds)") orelse (optimize != .debug);
     const root = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = strip,
         .link_libc = true,
         .imports = &.{.{ .name = "c", .module = c_mod }},
     });

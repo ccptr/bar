@@ -60,6 +60,11 @@ struct bar_pw {
 	int muted;
 	int have_props;
 	int failed;
+	/* Initial state known: sink Props arrived, or the sync after the registry
+	 * and metadata dump completed without a usable sink. */
+	int ready;
+	int sync_seq;
+	int sync_phase;
 
 	bar_pw_cb cb;
 	void *data;
@@ -122,6 +127,7 @@ static void node_param(void *data, int seq, uint32_t id, uint32_t index, uint32_
 	}
 	if (changed) {
 		p->have_props = 1;
+		p->ready = 1;
 		notify(p);
 	}
 }
@@ -278,8 +284,22 @@ static void core_error(void *data, uint32_t id, int seq, int res, const char *me
 	}
 }
 
+static void core_done(void *data, uint32_t id, int seq)
+{
+	struct bar_pw *p = data;
+	if (id != PW_ID_CORE || seq != p->sync_seq)
+		return;
+	/* Phase 1: registry dumped (metadata bound). Phase 2: metadata properties
+	 * delivered (sink bound). Phase 3: the sink's params delivered. */
+	if (++p->sync_phase < 3 && !p->ready)
+		p->sync_seq = pw_core_sync(p->core, PW_ID_CORE, p->sync_seq);
+	else
+		p->ready = 1;
+}
+
 static const struct pw_core_events core_events = {
 	PW_VERSION_CORE_EVENTS,
+	.done = core_done,
 	.error = core_error,
 };
 
@@ -319,6 +339,7 @@ struct bar_pw *bar_pw_new(bar_pw_cb cb, void *data)
 	pw_core_add_listener(p->core, &p->core_listener, &core_events, p);
 	p->registry = pw_core_get_registry(p->core, PW_VERSION_REGISTRY, 0);
 	pw_registry_add_listener(p->registry, &p->registry_listener, &registry_events, p);
+	p->sync_seq = pw_core_sync(p->core, PW_ID_CORE, 0);
 	pw_loop_enter(p->loop);
 	return p;
 fail:
@@ -329,6 +350,11 @@ fail:
 int bar_pw_fd(struct bar_pw *p)
 {
 	return pw_loop_get_fd(p->loop);
+}
+
+int bar_pw_ready(struct bar_pw *p)
+{
+	return p->ready || p->failed;
 }
 
 int bar_pw_dispatch(struct bar_pw *p)

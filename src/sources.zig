@@ -16,6 +16,8 @@ const app_mod = @import("app.zig");
 
 /// Scheduler job index used for sd-bus timeouts.
 const bus_job = sched_mod.max_jobs - 1;
+/// Scheduler job index used to reconnect to PipeWire after it went away.
+const pw_retry_job = sched_mod.max_jobs - 2;
 
 pub const Tag = enum(u64) {
     wayland,
@@ -35,6 +37,7 @@ pub const Tag = enum(u64) {
 const test_hover_sig: linux.SIG = @enumFromInt(35);
 const test_up_sig: linux.SIG = @enumFromInt(36);
 const test_down_sig: linux.SIG = @enumFromInt(37);
+const test_ws_sig: linux.SIG = @enumFromInt(38);
 
 const LineCtx = struct { s: *Sources, a: *App };
 
@@ -72,10 +75,16 @@ pub const Sources = struct {
     flash_cycle: u32 = 0,
     stat_flips: u64 = 0,
 
+    // Config directory watch (watch = true)
+    inotify_fd: sys.fd_t = -1,
+    watch_name_buf: [256]u8 = undefined,
+    watch_name: []const u8 = "",
+
     // PipeWire and D-Bus
     pw: ?*c.struct_bar_pw = null,
     bus: bus_mod.Bus = .{},
     bus_ok: bool = false,
+    pw_warned: bool = false,
 
     pub fn init(self: *Sources, a: *App) !void {
         if (!self.signals_ready) {
@@ -87,7 +96,7 @@ pub const Sources = struct {
             for ([_]linux.SIG{ .TERM, .INT, .HUP, .USR1, .USR2, .CHLD }) |sg| linux.sigaddset(&fdset, sg);
             if (sys.env("BAR_TEST") != null) {
                 // Test hooks (measurements): SIGRTMIN+1 toggles hover on BAR_TEST_HOVER.
-                for ([_]linux.SIG{ test_hover_sig, test_up_sig, test_down_sig }) |sg| {
+                for ([_]linux.SIG{ test_hover_sig, test_up_sig, test_down_sig, test_ws_sig }) |sg| {
                     linux.sigaddset(&set, sg);
                     linux.sigaddset(&fdset, sg);
                 }
@@ -104,29 +113,32 @@ pub const Sources = struct {
             want_hypr = true;
         };
         if (want_hypr) self.hyprInit(a);
+        sys.mark("  hyprland");
 
         var want_rtnl = false;
         var want_uevent = false;
-        var want_sched = false;
         for (a.modules) |*m| switch (m.spec.kind) {
             .network => want_rtnl = true,
             .battery, .backlight => want_uevent = true,
             else => {},
         };
-        for (a.modules) |*m| switch (m.spec.kind) {
-            .cpu, .memory, .battery, .network => want_sched = true,
-            else => {},
-        };
-        if (want_sched) {
+        // The scheduler also serves sd-bus timeouts and PipeWire reconnects: always
+        // create it (an unarmed timerfd costs nothing).
+        {
             const t = try sys.Timer.init(.MONOTONIC);
             self.sched_timer = t;
             try a.epoll.add(t.fd, @intFromEnum(Tag.sched));
         }
         if (want_uevent) self.ueventInit(a);
         if (want_rtnl) self.rtnlInit(a);
+        sys.mark("  netlink");
         self.startPollers(a);
+        sys.mark("  pollers");
         self.pwInit(a);
+        sys.mark("  pipewire");
         self.busInit(a);
+        sys.mark("  dbus");
+        if (a.loaded.raw.watch) self.watchInit(a);
 
         // Clock: only if a clock module exists.
         for (a.modules) |*m| if (m.spec.kind == .clock) {
@@ -159,7 +171,7 @@ pub const Sources = struct {
             self.bus.deinit();
             self.bus_ok = false;
         }
-        inline for (.{ "rtnl_fd", "uevent_fd" }) |name| {
+        inline for (.{ "rtnl_fd", "uevent_fd", "inotify_fd" }) |name| {
             if (@field(self, name) >= 0) {
                 a.epoll.remove(@field(self, name));
                 sys.close(@field(self, name));
@@ -203,6 +215,7 @@ pub const Sources = struct {
             .flash => self.onFlash(a),
             .pw => self.pwRead(a),
             .bus => self.busRead(a),
+            .inotify => self.watchRead(a),
             else => {},
         }
     }
@@ -313,20 +326,67 @@ pub const Sources = struct {
         for (a.modules) |*m| if (m.spec.kind == .backlight and M.backlight.matches(m, u.devpath)) M.backlight.refresh(m, &cx);
     }
 
+    // ---------------------------------------------------------------- config watch
+
+    /// One inotify watch on the config directory (editors replace files by rename, so
+    /// the file itself is not watched). Off by default.
+    fn watchInit(self: *Sources, a: *App) void {
+        const path = a.config_path orelse return;
+        const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return;
+        var dbuf: [4096]u8 = undefined;
+        const dir = std.fmt.bufPrintSentinel(&dbuf, "{s}", .{path[0..slash]}, 0) catch return;
+        const name = path[slash + 1 ..];
+        if (name.len > self.watch_name_buf.len) return;
+        @memcpy(self.watch_name_buf[0..name.len], name);
+        self.watch_name = self.watch_name_buf[0..name.len];
+        const fd: sys.fd_t = @intCast(sys.check(linux.inotify_init1(linux.IN.NONBLOCK | linux.IN.CLOEXEC)) catch return);
+        if (sys.errnoOf(linux.inotify_add_watch(fd, dir.ptr, linux.IN.CLOSE_WRITE | linux.IN.MOVED_TO | linux.IN.CREATE)) != .SUCCESS) {
+            sys.close(fd);
+            sys.warn("cannot watch {s}", .{dir});
+            return;
+        }
+        self.inotify_fd = fd;
+        a.epoll.add(fd, @intFromEnum(Tag.inotify)) catch {};
+    }
+
+    fn watchRead(self: *Sources, a: *App) void {
+        var buf: [4096]u8 align(@alignOf(linux.inotify_event)) = undefined;
+        while (true) {
+            const n = sys.read(self.inotify_fd, &buf) catch return;
+            if (n == 0) return;
+            var off: usize = 0;
+            while (off + @sizeOf(linux.inotify_event) <= n) {
+                const ev: *const linux.inotify_event = @ptrCast(@alignCast(&buf[off]));
+                const name_bytes = buf[off + @sizeOf(linux.inotify_event) ..][0..ev.len];
+                if (std.mem.eql(u8, std.mem.sliceTo(name_bytes, 0), self.watch_name)) a.pending_reload = true;
+                off += @sizeOf(linux.inotify_event) + ev.len;
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- PipeWire
 
     fn pwInit(self: *Sources, a: *App) void {
         for (a.modules) |*m| if (m.spec.kind == .volume) {
             self.pw = c.bar_pw_new(onPw, self) orelse {
-                sys.warn("PipeWire unavailable: volume hidden", .{});
+                if (!self.pw_warned) sys.warn("PipeWire unavailable: volume hidden (retrying every 10 s)", .{});
+                self.pw_warned = true;
+                self.sched.every(pw_retry_job, 10_000, sys.monotonicMs());
+                self.armSched();
                 return;
             };
+            self.sched.stop(pw_retry_job);
+            if (self.pw_warned) sys.info("PipeWire connected", .{});
+            self.pw_warned = false;
             a.epoll.add(c.bar_pw_fd(self.pw), @intFromEnum(Tag.pw)) catch {};
-            // Let the registry/metadata round trips complete before the first frame.
-            var i: usize = 0;
-            while (i < 20) : (i += 1) {
+            // Wait (at most 40 ms) for the registry -> metadata -> sink Props round trips,
+            // so the first frame already shows the volume.
+            const deadline = sys.monotonicMs() + 40;
+            while (c.bar_pw_ready(self.pw) == 0) {
+                const now = sys.monotonicMs();
+                if (now >= deadline) break;
                 var pfd = [1]linux.pollfd{.{ .fd = c.bar_pw_fd(self.pw), .events = linux.POLL.IN, .revents = 0 }};
-                if (linux.poll(&pfd, 1, 15) == 0) break;
+                if (linux.poll(&pfd, 1, @intCast(deadline - now)) == 0) break;
                 _ = c.bar_pw_dispatch(self.pw);
             }
             return;
@@ -345,12 +405,15 @@ pub const Sources = struct {
     fn pwRead(self: *Sources, a: *App) void {
         const p = self.pw orelse return;
         if (c.bar_pw_dispatch(p) < 0) {
-            sys.warn("PipeWire connection lost: volume hidden", .{});
+            sys.warn("PipeWire connection lost: volume hidden (retrying every 10 s)", .{});
+            self.pw_warned = true;
             a.epoll.remove(c.bar_pw_fd(p));
             c.bar_pw_destroy(p);
             self.pw = null;
             var cx = a.ctx();
             for (a.modules) |*m| if (m.spec.kind == .volume) m.setAvailable(&cx, false);
+            self.sched.every(pw_retry_job, 10_000, sys.monotonicMs());
+            self.armSched();
             a.touch();
         }
     }
@@ -455,8 +518,9 @@ pub const Sources = struct {
         var due: [sched_mod.max_jobs]bool = undefined;
         _ = self.sched.takeDue(sys.monotonicMs(), 50, &due);
         if (due[bus_job]) self.busRead(a);
+        if (due[pw_retry_job] and self.pw == null) self.pwInit(a);
         for (a.modules, 0..) |*m, i| {
-            if (i >= due.len or i == bus_job or !due[i]) continue;
+            if (i >= due.len or i >= pw_retry_job or !due[i]) continue;
             switch (m.spec.kind) {
                 .cpu => M.cpu.poll(m, &cx),
                 .memory => M.memory.poll(m, &cx),
@@ -598,6 +662,19 @@ pub const Sources = struct {
         }
     }
 
+    /// Test hook: feed a synthetic workspacev2 event (1 <-> 2) to the workspaces module,
+    /// so a "switch" costs only what the bar does (Hyprland does not change workspaces).
+    fn testWorkspace(self: *Sources, a: *App) void {
+        a.tick();
+        var target: i32 = 2;
+        for (a.modules) |*m| if (m.spec.kind == .workspaces) {
+            target = if (m.st.workspaces.active == 1) 2 else 1;
+        };
+        var line: [32]u8 = undefined;
+        const l = std.fmt.bufPrint(&line, "workspacev2>>{d},{d}", .{ target, target }) catch return;
+        hyprLine(.{ .s = self, .a = a }, l);
+    }
+
     fn hyprDispatch(self: *Sources, comptime fmt: []const u8, args: anytype) void {
         const dir = self.hypr_dir orelse return;
         var cmd: [160]u8 = undefined;
@@ -620,6 +697,7 @@ pub const Sources = struct {
                 @intFromEnum(test_hover_sig) => a.testHover(),
                 @intFromEnum(test_up_sig) => a.testAction(3),
                 @intFromEnum(test_down_sig) => a.testAction(4),
+                @intFromEnum(test_ws_sig) => self.testWorkspace(a),
                 else => {},
             }
         }
