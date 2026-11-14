@@ -54,8 +54,11 @@ fixed-size shm buffers (allocated at load at the maximum width) cropped by
 `wp_viewport`. A width change then never reallocates a buffer or creates a wl_buffer.
 A pill update sends only that pill's buffer. The main surface is sent once, plus clock
 ticks.
-A config switch (`animation.subsurfaces = false`) draws everything into the main surface
-with tight damage instead, so the two approaches can be measured against each other.
+A config switch (`animation.subsurfaces`) chooses between this and drawing everything
+into the main surface with tight damage, so the two approaches can be measured against
+each other. **Outcome (phase 5):** the single surface measured cheaper on Hyprland 0.57
+(flash +550 vs +689 ms/min, workspace slide 7.8 vs 9.6 ms), so it is the default. See
+the README.
 
 ### Buffers
 
