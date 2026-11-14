@@ -247,7 +247,7 @@ pub const App = struct {
         var cx = self.ctx();
         for (self.modules) |*m| {
             if (m.spec.kind == .clock) M.clock.update(m, &cx);
-            if (sys.env("BAR_DEMO") != null) @import("demo.zig").fill(m, &cx);
+            if (sys.env("BAR_DEMO") != null and m.spec.kind != .network and m.spec.kind != .cpu and m.spec.kind != .memory and m.spec.kind != .battery) @import("demo.zig").fill(m, &cx);
             m.computeMaxWidth(&self.fonts);
         }
     }

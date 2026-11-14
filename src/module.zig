@@ -72,6 +72,10 @@ pub const Module = struct {
     /// Visibility or target width changed: re-layout.
     layout_dirty: bool = true,
     st: State,
+    /// Test-only continuous pulse (BAR_TEST_PULSE): full cycle in ms, 0 = off.
+    pulse_cycle: u32 = 0,
+    pulse_bg: [2]Argb = .{ 0, 0 },
+    pulse_fg: [2]Argb = .{ 0, 0 },
     /// Output scale (all geometry here is in buffer pixels).
     scale: i32 = 1,
 
@@ -207,6 +211,7 @@ pub const Module = struct {
 
     /// Is any tween of this module running?
     pub fn animating(self: *const Module) bool {
+        if (self.pulse_cycle > 0) return true;
         if (self.bg.active or self.fg.active or self.width.active) return true;
         for (self.spans[0..self.text.span_count]) |s| if (s.active) return true;
         if (self.spec.kind == .workspaces) return workspaces.animating(self);
@@ -215,7 +220,7 @@ pub const Module = struct {
 
     /// Advance all tweens to `now`; returns true if any is still running.
     pub fn step(self: *Module, now: u32) bool {
-        var any = false;
+        var any = self.pulse_cycle > 0;
         any = self.bg.step(now) or any;
         any = self.fg.step(now) or any;
         any = self.width.step(now) or any;
@@ -231,15 +236,23 @@ pub const Module = struct {
     /// Draw the module into its rectangle (x, y, w, h) of a canvas. The rectangle is
     /// first cleared to the bar background so pill corners blend against it.
     pub fn draw(self: *Module, paint: *render.Paint, fonts: *const render.Fonts, cv: render.Canvas, x: i32, y: i32, w: i32, h: i32, bar_bg: Argb, now: u32) void {
+        var bg_now = self.bg.value(now);
+        var fg_now = self.fg.value(now);
+        if (self.pulse_cycle > 0) {
+            // Test-only continuous pulse: (1 - cos)/2 over the full cycle.
+            const ph = @as(f32, @floatFromInt(now % self.pulse_cycle)) / @as(f32, @floatFromInt(self.pulse_cycle));
+            const k: u16 = @intFromFloat((1.0 - @cos(ph * 2.0 * std.math.pi)) * 0.5 * 65535.0);
+            bg_now = color.lerp(self.pulse_bg[0], self.pulse_bg[1], k);
+            fg_now = color.lerp(self.pulse_fg[0], self.pulse_fg[1], k);
+        }
         paint.rect(cv, x, y, w, h, bar_bg);
-        if (self.style().pill) paint.roundRect(cv, x, y, w, h, self.px(self.style().radius), self.bg.value(now));
+        if (self.style().pill) paint.roundRect(cv, x, y, w, h, self.px(self.style().radius), bg_now);
         if (self.spec.kind == .workspaces) {
             workspaces.draw(self, paint, fonts, cv, x, y, w, h, now);
             return;
         }
         const baseline = y + @divTrunc(h - (fonts.ascent + fonts.descent), 2) + fonts.ascent;
         var pen = x + @divTrunc(w - self.content_w, 2);
-        const fg_now = self.fg.value(now);
         for (self.text.slice(), 0..) |_, i| {
             const g = self.glyphs[i] orelse continue;
             const sp = self.text.span_of[i];

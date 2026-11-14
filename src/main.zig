@@ -125,5 +125,10 @@ test {
     _ = @import("modules/clock.zig");
     _ = @import("json.zig");
     _ = @import("layout.zig");
+    _ = @import("netlink.zig");
+    _ = @import("sched.zig");
+    _ = @import("modules/stat.zig");
+    _ = @import("modules/battery.zig");
+    _ = @import("modules/network.zig");
     _ = @import("hypr.zig");
 }

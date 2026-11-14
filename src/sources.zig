@@ -7,6 +7,9 @@ const sys = @import("sys.zig");
 const M = @import("module.zig");
 const App = @import("app.zig").App;
 const hypr = @import("hypr.zig");
+const netlink = @import("netlink.zig");
+const sched_mod = @import("sched.zig");
+const anim = @import("anim.zig");
 
 pub const Tag = enum(u64) {
     wayland,
@@ -30,7 +33,7 @@ const LineCtx = struct { s: *Sources, a: *App };
 pub const Sources = struct {
     sigfd: sys.fd_t = -1,
     clock: ?sys.Timer = null,
-    sched: ?sys.Timer = null,
+    sched_timer: ?sys.Timer = null,
     flash: ?sys.Timer = null,
     /// Signals are installed once (they survive reloads).
     signals_ready: bool = false,
@@ -46,6 +49,20 @@ pub const Sources = struct {
     reply: [65536]u8 = undefined,
     stat_hypr_events: u64 = 0,
     stat_hypr_queries: u64 = 0,
+
+    // Netlink
+    rtnl_fd: sys.fd_t = -1,
+    uevent_fd: sys.fd_t = -1,
+    net: netlink.NetState = .{},
+    net_gen_seen: u32 = 0xffff_ffff,
+    wifi: netlink.Wifi = .{},
+    nlbuf: [32768]u8 = undefined,
+
+    // Polling scheduler (job index = module index) and the flash timer.
+    sched: sched_mod.Sched = .{},
+    flash_module: ?usize = null,
+    flash_cycle: u32 = 0,
+    stat_flips: u64 = 0,
 
     pub fn init(self: *Sources, a: *App) !void {
         if (!self.signals_ready) {
@@ -73,6 +90,27 @@ pub const Sources = struct {
         };
         if (want_hypr) self.hyprInit(a);
 
+        var want_rtnl = false;
+        var want_uevent = false;
+        var want_sched = false;
+        for (a.modules) |*m| switch (m.spec.kind) {
+            .network => want_rtnl = true,
+            .battery, .backlight => want_uevent = true,
+            else => {},
+        };
+        for (a.modules) |*m| switch (m.spec.kind) {
+            .cpu, .memory, .battery, .network => want_sched = true,
+            else => {},
+        };
+        if (want_sched) {
+            const t = try sys.Timer.init(.MONOTONIC);
+            self.sched_timer = t;
+            try a.epoll.add(t.fd, @intFromEnum(Tag.sched));
+        }
+        if (want_uevent) self.ueventInit(a);
+        if (want_rtnl) self.rtnlInit(a);
+        self.startPollers(a);
+
         // Clock: only if a clock module exists.
         for (a.modules) |*m| if (m.spec.kind == .clock) {
             const t = try sys.Timer.init(.REALTIME);
@@ -88,7 +126,24 @@ pub const Sources = struct {
             a.epoll.remove(self.hypr_rd.fd);
             self.hypr_rd.close();
         }
-        inline for (.{ "clock", "sched", "flash" }) |name| {
+        for (a.modules) |*m| switch (m.spec.kind) {
+            .cpu => M.cpu.stop(m),
+            .memory => M.memory.stop(m),
+            else => {},
+        };
+        inline for (.{ "rtnl_fd", "uevent_fd" }) |name| {
+            if (@field(self, name) >= 0) {
+                a.epoll.remove(@field(self, name));
+                sys.close(@field(self, name));
+                @field(self, name) = -1;
+            }
+        }
+        if (self.wifi.fd >= 0) self.wifi.deinit();
+        self.net = .{};
+        self.net_gen_seen = 0xffff_ffff;
+        self.sched = .{};
+        self.flash_module = null;
+        inline for (.{ "clock", "sched_timer", "flash" }) |name| {
             if (@field(self, name)) |*t| {
                 a.epoll.remove(t.fd);
                 t.deinit();
@@ -114,8 +169,210 @@ pub const Sources = struct {
                 a.touch();
             },
             .hypr => self.hyprRead(a),
+            .rtnl => self.rtnlRead(a),
+            .uevent => self.ueventRead(a),
+            .sched => self.onSched(a),
+            .flash => self.onFlash(a),
             else => {},
         }
+    }
+
+    // ---------------------------------------------------------------- netlink
+
+    fn rtnlInit(self: *Sources, a: *App) void {
+        self.rtnl_fd = netlink.open(0, netlink.RTMGRP_LINK | netlink.RTMGRP_IPV4_IFADDR | netlink.RTMGRP_IPV6_IFADDR | netlink.RTMGRP_IPV4_ROUTE) catch {
+            sys.warn("rtnetlink unavailable: network modules hidden", .{});
+            return;
+        };
+        self.wifi.init() catch sys.warn("nl80211 unavailable: no SSID/signal", .{});
+        // Initial state: three sequential dumps, synchronously, before the first frame.
+        for ([_]u16{ netlink.RTM_GETLINK, netlink.RTM_GETADDR, netlink.RTM_GETROUTE }, 1..) |typ, seq| {
+            netlink.dump(self.rtnl_fd, typ, @intCast(seq)) catch continue;
+            self.rtnlDrain(true);
+        }
+        a.epoll.add(self.rtnl_fd, @intFromEnum(Tag.rtnl)) catch {};
+        self.netChanged(a);
+    }
+
+    /// Read and apply everything queued. With `until_done`, wait for NLMSG_DONE.
+    fn rtnlDrain(self: *Sources, until_done: bool) void {
+        while (true) {
+            const rc = linux.recvfrom(self.rtnl_fd, &self.nlbuf, self.nlbuf.len, 0, null, null);
+            switch (sys.errnoOf(rc)) {
+                .SUCCESS => {},
+                .INTR => continue,
+                .AGAIN => {
+                    if (!until_done) return;
+                    var pfd = [1]linux.pollfd{.{ .fd = self.rtnl_fd, .events = linux.POLL.IN, .revents = 0 }};
+                    if (linux.poll(&pfd, 1, 500) == 0) return;
+                    continue;
+                },
+                else => return,
+            }
+            var it: netlink.MsgIter = .{ .buf = self.nlbuf[0..rc] };
+            var done = false;
+            while (it.next()) |msg| {
+                if (msg.hdr.type == netlink.NLMSG_DONE or msg.hdr.type == netlink.NLMSG_ERROR) done = true;
+                self.net.apply(msg.hdr.type, msg.payload, netlink.sysfsWireless);
+            }
+            if (until_done and done) return;
+        }
+    }
+
+    fn rtnlRead(self: *Sources, a: *App) void {
+        self.rtnlDrain(false);
+        self.netChanged(a);
+    }
+
+    fn netChanged(self: *Sources, a: *App) void {
+        if (self.net.gen == self.net_gen_seen) return;
+        self.net_gen_seen = self.net.gen;
+        a.tick();
+        var cx = a.ctx();
+        const now = sys.monotonicMs();
+        for (a.modules, 0..) |*m, i| if (m.spec.kind == .network) {
+            const on_wifi = M.network.update(m, &cx, &self.net, &self.wifi);
+            const iv = m.spec.spec.network.interval;
+            if (on_wifi and iv > 0) {
+                if (self.sched.interval[i] == 0) self.sched.every(i, @as(u64, iv) * 1000, now);
+            } else self.sched.stop(i);
+        };
+        self.armSched();
+        a.touch();
+    }
+
+    fn ueventInit(self: *Sources, a: *App) void {
+        self.uevent_fd = netlink.open(15, 1) catch { // NETLINK_KOBJECT_UEVENT, kernel group
+            sys.warn("uevent socket unavailable: battery/backlight update only on their timers", .{});
+            return;
+        };
+        a.epoll.add(self.uevent_fd, @intFromEnum(Tag.uevent)) catch {};
+    }
+
+    fn ueventRead(self: *Sources, a: *App) void {
+        a.tick();
+        var cx = a.ctx();
+        const now = sys.monotonicMs();
+        while (true) {
+            const rc = linux.recvfrom(self.uevent_fd, &self.nlbuf, self.nlbuf.len, 0, null, null);
+            switch (sys.errnoOf(rc)) {
+                .SUCCESS => {},
+                .INTR => continue,
+                else => break,
+            }
+            const u = netlink.parseUevent(self.nlbuf[0..rc]) orelse continue;
+            if (std.mem.eql(u8, u.subsystem, "power_supply")) {
+                for (a.modules, 0..) |*m, i| if (m.spec.kind == .battery) {
+                    switch (M.battery.onUevent(m, &u)) {
+                        .none => {},
+                        .changed => self.batteryApply(a, m, i, &cx),
+                        .reread_soon => self.sched.soon(i, 2000, now),
+                    }
+                };
+            } else if (std.mem.eql(u8, u.subsystem, "backlight")) {
+                self.onBacklightUevent(a, &u);
+            }
+        }
+        self.armSched();
+        a.touch();
+    }
+
+    fn onBacklightUevent(self: *Sources, a: *App, u: *const netlink.Uevent) void {
+        _ = .{ self, a, u };
+    }
+
+    // ---------------------------------------------------------------- polling
+
+    fn startPollers(self: *Sources, a: *App) void {
+        a.tick();
+        var cx = a.ctx();
+        const now = sys.monotonicMs();
+        for (a.modules, 0..) |*m, i| switch (m.spec.kind) {
+            .cpu => {
+                M.cpu.start(m, &cx);
+                self.sched.every(i, @as(u64, m.spec.spec.cpu.interval) * 1000, now);
+            },
+            .memory => {
+                M.memory.start(m, &cx);
+                self.sched.every(i, @as(u64, m.spec.spec.memory.interval) * 1000, now);
+            },
+            .battery => {
+                M.battery.start(m, &cx);
+                if (m.available and !m.st.battery.fake) self.sched.every(i, @as(u64, m.spec.spec.battery.interval) * 1000, now);
+                self.flashSync(a, m, i);
+            },
+            else => {},
+        };
+        self.armSched();
+    }
+
+    fn armSched(self: *Sources) void {
+        const t = self.sched_timer orelse return;
+        if (self.sched.earliest()) |e| t.armAbs(e * std.time.ns_per_ms, false) else t.disarm();
+    }
+
+    fn onSched(self: *Sources, a: *App) void {
+        const t = self.sched_timer orelse return;
+        _ = t.consume() catch {};
+        a.tick();
+        var cx = a.ctx();
+        var due: [sched_mod.max_jobs]bool = undefined;
+        _ = self.sched.takeDue(sys.monotonicMs(), 50, &due);
+        for (a.modules, 0..) |*m, i| {
+            if (i >= due.len or !due[i]) continue;
+            switch (m.spec.kind) {
+                .cpu => M.cpu.poll(m, &cx),
+                .memory => M.memory.poll(m, &cx),
+                .battery => if (M.battery.read(m)) self.batteryApply(a, m, i, &cx),
+                .network => M.network.refreshSignal(m, &cx, &self.wifi),
+                else => {},
+            }
+        }
+        self.armSched();
+        a.touch();
+    }
+
+    fn batteryApply(self: *Sources, a: *App, m: *M.Module, i: usize, cx: *const M.Ctx) void {
+        _ = M.battery.apply(m, cx);
+        self.flashSync(a, m, i);
+    }
+
+    /// Arm/disarm the flash timer to the battery's current tier.
+    fn flashSync(self: *Sources, a: *App, m: *M.Module, i: usize) void {
+        const cycle = M.battery.cycleMs(m);
+        if (cycle == null) {
+            if (self.flash_module == i) {
+                if (self.flash) |t| t.disarm();
+                self.flash_module = null;
+            }
+            return;
+        }
+        if (self.flash_module != null and self.flash_module != i) return; // one flashing battery
+        if (self.flash == null) {
+            const t = sys.Timer.init(.MONOTONIC) catch return;
+            a.epoll.add(t.fd, @intFromEnum(Tag.flash)) catch return;
+            self.flash = t;
+        }
+        if (m.pulse_cycle > 0) {
+            // Test-only pulse: frames drive everything; no flip timer.
+            self.flash.?.disarm();
+        } else if (self.flash_module != i or self.flash_cycle != cycle.?) {
+            const half: u64 = @as(u64, cycle.?) / 2 * std.time.ns_per_ms;
+            self.flash.?.armRel(half, half);
+        }
+        self.flash_cycle = cycle.?;
+        self.flash_module = i;
+    }
+
+    fn onFlash(self: *Sources, a: *App) void {
+        const t = self.flash orelse return;
+        _ = t.consume() catch {};
+        const i = self.flash_module orelse return;
+        a.tick();
+        var cx = a.ctx();
+        M.battery.flip(&a.modules[i], &cx);
+        self.stat_flips += 1;
+        a.touch();
     }
 
     // ---------------------------------------------------------------- Hyprland

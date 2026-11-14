@@ -441,6 +441,8 @@ pub const Spec = union(Kind) {
         fade_permille: u32,
         fade_max_ms: u32,
         tiers: []const anim.FlashTier,
+        /// Text color of the flash "on" phase (palette ink).
+        ink: Argb,
     },
 };
 
@@ -925,6 +927,7 @@ const Resolver = struct {
                     .fade_permille = @intFromFloat(m.flash.fade_fraction * 1000),
                     .fade_max_ms = @min(m.flash.fade_max_ms, cfg.animation.flash_edge.ms),
                     .tiers = tiers,
+                    .ink = self.palette.get("ink") orelse 0xff000000,
                 } };
             },
         };
