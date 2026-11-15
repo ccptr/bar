@@ -96,6 +96,8 @@ pub const App = struct {
     loaded: config.Loaded,
     config_path: ?[:0]const u8,
     config_path_explicit: bool = false,
+    /// The global config a file with `.merge_global = true` is applied onto.
+    global_config: ?config.Global = null,
     fonts_ready: bool = false,
     /// Output scale changed: reload at the end of this iteration.
     pending_reload: bool = false,
@@ -150,7 +152,7 @@ pub const App = struct {
 
     // ================================================================ setup
 
-    pub fn init(self: *App, config_path: ?[:0]const u8, explicit: bool) !void {
+    pub fn init(self: *App, config_path: ?[:0]const u8, explicit: bool, global: ?config.Global) !void {
         app = self;
         self.* = .{
             .counting = undefined,
@@ -159,6 +161,7 @@ pub const App = struct {
             .loaded = undefined,
             .config_path = config_path,
             .config_path_explicit = explicit,
+            .global_config = global,
             .fonts = undefined,
             .display = undefined,
             .epoll = undefined,
@@ -228,7 +231,7 @@ pub const App = struct {
             }
             return config.defaults(arena, &d);
         };
-        const l = config.load(self.gpa, arena, path, src, &d) catch |e| {
+        const l = config.load(self.gpa, arena, path, src, self.global_config, &d) catch |e| {
             sys.err("{s}", .{d.msg});
             return e;
         };

@@ -6,31 +6,121 @@ const linux = std.os.linux;
 const sys = @import("sys.zig");
 const alloc_mod = @import("alloc.zig");
 const App = @import("app.zig").App;
+const config = @import("config.zig");
 const Tag = @import("sources.zig").Tag;
 const memtrim = @import("memtrim.zig");
 
 const usage =
     \\usage: bar [-c CONFIG] [--check] [-h]
-    \\  -c CONFIG  config file (default: $XDG_CONFIG_HOME/bar/config.zon,
-    \\             falling back to ~/.config/bar/config.zon)
+    \\  -c CONFIG  config file (default: the first that exists of
+    \\             $XDG_CONFIG_HOME/bar/config.zon (else ~/.config/bar/config.zon),
+    \\             then bar/config.zon in each of $XDG_CONFIG_DIRS (else /etc/xdg))
     \\  --check    validate the config and exit (0 = valid)
     \\Reload the config with: pkill -USR2 -x bar
     \\
 ;
 
-fn defaultConfigPath(buf: []u8) ?[:0]const u8 {
-    if (sys.env("XDG_CONFIG_HOME")) |x| if (x.len > 0) {
-        return std.fmt.bufPrintSentinel(buf, "{s}/bar/config.zon", .{x}, 0) catch null;
+fn readable(path: [:0]const u8) bool {
+    return sys.errnoOf(linux.faccessat(linux.AT.FDCWD, path.ptr, linux.R_OK, 0)) == .SUCCESS;
+}
+
+const Paths = struct {
+    /// The file to load: the user config if it exists, else the global one if it
+    /// exists, else the user path (a missing file means built-in defaults, and the
+    /// user directory is the one watched for a new file).
+    config: ?[:0]const u8,
+    /// The first global (system-wide) config that exists, for `.merge_global = true`.
+    global: ?[:0]const u8,
+};
+
+fn defaultConfigPaths(user_buf: []u8, global_buf: []u8) Paths {
+    return resolveConfigPaths(user_buf, global_buf, sys.env("XDG_CONFIG_HOME"), sys.env("HOME"), sys.env("XDG_CONFIG_DIRS"), readable);
+}
+
+fn resolveConfigPaths(
+    user_buf: []u8,
+    global_buf: []u8,
+    xdg_home: ?[]const u8,
+    home: ?[]const u8,
+    xdg_dirs: ?[]const u8,
+    exists: *const fn ([:0]const u8) bool,
+) Paths {
+    const user: ?[:0]const u8 = blk: {
+        if (xdg_home) |x| if (x.len > 0)
+            break :blk std.fmt.bufPrintSentinel(user_buf, "{s}/bar/config.zon", .{x}, 0) catch null;
+        const h = home orelse break :blk null;
+        break :blk std.fmt.bufPrintSentinel(user_buf, "{s}/.config/bar/config.zon", .{h}, 0) catch null;
     };
-    const home = sys.env("HOME") orelse return null;
-    return std.fmt.bufPrintSentinel(buf, "{s}/.config/bar/config.zon", .{home}, 0) catch null;
+    const global: ?[:0]const u8 = blk: {
+        const dirs = if (xdg_dirs) |d| (if (d.len > 0) d else "/etc/xdg") else "/etc/xdg";
+        var it = std.mem.tokenizeScalar(u8, dirs, ':');
+        while (it.next()) |dir| {
+            // Relative entries are invalid per the XDG spec.
+            if (dir[0] != '/') continue;
+            const p = std.fmt.bufPrintSentinel(global_buf, "{s}/bar/config.zon", .{dir}, 0) catch continue;
+            if (exists(p)) break :blk p;
+        }
+        break :blk null;
+    };
+    if (user) |u| if (exists(u)) return .{ .config = u, .global = global };
+    return .{ .config = global orelse user, .global = global };
+}
+
+fn readConfig(arena: std.mem.Allocator, path: []const u8) ?[:0]const u8 {
+    var buf: [4096]u8 = undefined;
+    const p = std.fmt.bufPrintSentinel(&buf, "{s}", .{path}, 0) catch return null;
+    return sys.readFileAlloc(arena, p, 1 << 20) catch null;
+}
+
+test "config path: user, then global dirs, then user fallback" {
+    const T = struct {
+        var present: []const []const u8 = &.{};
+        fn exists(p: [:0]const u8) bool {
+            for (present) |q| if (std.mem.eql(u8, p, q)) return true;
+            return false;
+        }
+    };
+    const eq = std.testing.expectEqualStrings;
+    var ub: [256]u8 = undefined;
+    var gb: [256]u8 = undefined;
+    const r = struct {
+        fn f(u: []u8, g: []u8, x: ?[]const u8, h: ?[]const u8, d: ?[]const u8) Paths {
+            return resolveConfigPaths(u, g, x, h, d, T.exists);
+        }
+    }.f;
+
+    // Nothing exists: the user path (XDG_CONFIG_HOME, else ~/.config), no global.
+    T.present = &.{};
+    try eq("/x/bar/config.zon", r(&ub, &gb, "/x", "/h", null).config.?);
+    try eq("/h/.config/bar/config.zon", r(&ub, &gb, "", "/h", null).config.?);
+    try std.testing.expect(r(&ub, &gb, "", "/h", null).global == null);
+    try std.testing.expect(r(&ub, &gb, null, null, null).config == null);
+
+    // Global default dir when XDG_CONFIG_DIRS is unset or empty.
+    T.present = &.{"/etc/xdg/bar/config.zon"};
+    try eq("/etc/xdg/bar/config.zon", r(&ub, &gb, null, "/h", null).config.?);
+    try eq("/etc/xdg/bar/config.zon", r(&ub, &gb, null, "/h", "").global.?);
+
+    // XDG_CONFIG_DIRS replaces /etc/xdg; first match wins; relative entries skipped.
+    T.present = &.{ "/etc/xdg/bar/config.zon", "/b/bar/config.zon", "/c/bar/config.zon" };
+    try eq("/b/bar/config.zon", r(&ub, &gb, null, "/h", "rel::/a:/b:/c").config.?);
+    try eq("/h/.config/bar/config.zon", r(&ub, &gb, null, "/h", "/a").config.?);
+
+    // The user config wins over any global one, which is still reported for merging.
+    T.present = &.{ "/h/.config/bar/config.zon", "/etc/xdg/bar/config.zon" };
+    const both = r(&ub, &gb, null, "/h", null);
+    try eq("/h/.config/bar/config.zon", both.config.?);
+    try eq("/etc/xdg/bar/config.zon", both.global.?);
 }
 
 pub fn main(init: std.process.Init.Minimal) !u8 {
     const t_start = sys.monotonicNs();
     sys.t0_ns = t_start;
-    var path_buf: [4096]u8 = undefined;
-    var config_path: ?[:0]const u8 = defaultConfigPath(&path_buf);
+    var user_buf: [4096]u8 = undefined;
+    var global_buf: [4096]u8 = undefined;
+    const paths = defaultConfigPaths(&user_buf, &global_buf);
+    var config_path = paths.config;
+    const global: ?config.Global = if (paths.global) |g| .{ .path = g, .read = readConfig } else null;
     var explicit = false;
     var check = false;
 
@@ -55,10 +145,10 @@ pub fn main(init: std.process.Init.Minimal) !u8 {
         }
     }
 
-    if (check) return checkConfig(config_path);
+    if (check) return checkConfig(config_path, global);
 
     var app: App = undefined;
-    app.init(config_path, explicit) catch |e| {
+    app.init(config_path, explicit, global) catch |e| {
         sys.err("startup failed: {t}", .{e});
         return 1;
     };
@@ -129,8 +219,7 @@ pub fn main(init: std.process.Init.Minimal) !u8 {
     return 0;
 }
 
-fn checkConfig(path: ?[:0]const u8) u8 {
-    const config = @import("config.zig");
+fn checkConfig(path: ?[:0]const u8, global: ?config.Global) u8 {
     var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena.deinit();
     const p = path orelse {
@@ -142,12 +231,15 @@ fn checkConfig(path: ?[:0]const u8) u8 {
         return 1;
     };
     var d: config.Diag = .{};
-    const l = config.load(std.heap.c_allocator, arena.allocator(), p, src, &d) catch {
+    const l = config.load(std.heap.c_allocator, arena.allocator(), p, src, global, &d) catch {
         sys.err("{s}", .{d.msg});
         return 1;
     };
     for (l.warnings) |w| sys.warn("{s}", .{w});
-    sys.info("{s}: ok ({d} modules)", .{ p, l.modules.len });
+    if (l.merged_onto) |g|
+        sys.info("{s}: ok ({d} modules, merged onto {s})", .{ p, l.modules.len, g })
+    else
+        sys.info("{s}: ok ({d} modules)", .{ p, l.modules.len });
     return 0;
 }
 

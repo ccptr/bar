@@ -32,6 +32,12 @@ The built-in defaults *are* the Ember theme and layout, so bar works with no con
 file. A config overrides only what it lists:
 
 * file: `$XDG_CONFIG_HOME/bar/config.zon` (else `~/.config/bar/config.zon`), or `-c PATH`
+* global (system-wide) file: `/etc/xdg/bar/config.zon`, or `bar/config.zon` in each
+  directory of `$XDG_CONFIG_DIRS` (the first one that exists). It is used when there is
+  no user file. A user file replaces it, unless the user file sets
+  `.merge_global = true`: then the user file is applied on top of the global one
+  (fields it sets win, nested ones included; lists such as `layout.left` are
+  replaced, not appended). `bar --check` reports what it merged onto.
 * every option, with its default value and a one-line comment: [`config.example.zon`](config.example.zon)
   (a unit test asserts that this file equals the built-in defaults)
 * validate a file without starting a bar: `bar --check -c PATH`

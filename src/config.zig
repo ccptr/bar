@@ -357,6 +357,10 @@ pub const Config = struct {
     instances: []const Instance = &.{},
     /// Watch the config directory (one inotify watch) and reload on change.
     watch: bool = false,
+    /// Apply this file on top of the global config (/etc/xdg/bar/config.zon or
+    /// $XDG_CONFIG_DIRS) instead of replacing it. Lists are replaced, not appended.
+    /// Ignored in the global file itself.
+    merge_global: bool = false,
 };
 
 // =============================================================== resolved form
@@ -500,6 +504,8 @@ pub const Loaded = struct {
     /// Total vertical layout: y of pills inside the bar.
     pill_y: u16,
     warnings: []const []const u8,
+    /// The global config this file was merged onto (`.merge_global = true`), if any.
+    merged_onto: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ ParseZon, Invalid, OutOfMemory };
@@ -520,13 +526,18 @@ pub const Diag = struct {
 /// per-field defaults (e.g. `network#vpn`) when a file overrides only part of a section,
 /// and keeps each std.zon instantiation small enough for its comptime branch quota.
 pub fn parse(gpa: std.mem.Allocator, arena: std.mem.Allocator, path: []const u8, source: [:0]const u8, diag: *Diag) LoadError!Config {
+    return parseOnto(gpa, arena, path, source, .{}, diag);
+}
+
+/// Like `parse`, but fields the file does not set keep their value in `base`.
+pub fn parseOnto(gpa: std.mem.Allocator, arena: std.mem.Allocator, path: []const u8, source: [:0]const u8, base: Config, diag: *Diag) LoadError!Config {
     var ast = try std.zig.Ast.parse(gpa, source, .{ .mode = .zon });
     defer ast.deinit(gpa);
     var zoir = try std.zig.ZonGen.generate(gpa, ast, .{ .parse_str_lits = false });
     defer zoir.deinit(gpa);
 
     var p: ZonParser = .{ .arena = arena, .ast = &ast, .zoir = &zoir, .path = path, .diag = diag };
-    var cfg: Config = .{};
+    var cfg: Config = base;
 
     if (zoir.hasCompileErrors()) {
         // Let std format the syntax error.
@@ -676,6 +687,34 @@ const ZonParser = struct {
     }
 };
 
+/// Where resolved values came from: the file being loaded and, when it is merged onto
+/// the global config, that file too. Semantic errors point at whichever contains the value.
+pub const Origin = struct {
+    path: []const u8,
+    source: []const u8,
+    base_path: []const u8 = "",
+    base_source: []const u8 = "",
+
+    const Where = struct { path: []const u8, line: usize, col: usize };
+
+    fn find(self: Origin, needle: []const u8) Where {
+        const own = locate(self.source, needle);
+        if (own.line > 0 or self.base_source.len == 0) return .{ .path = self.path, .line = own.line, .col = own.col };
+        const b = locate(self.base_source, needle);
+        if (b.line > 0) return .{ .path = self.base_path, .line = b.line, .col = b.col };
+        return .{ .path = self.path, .line = 0, .col = 0 };
+    }
+
+    /// "path:line:col: msg", or "path: msg" when the value is not found in either file.
+    fn set(self: Origin, diag: *Diag, needle: []const u8, msg: []const u8) void {
+        const w = self.find(needle);
+        if (w.line > 0)
+            diag.set("{s}:{d}:{d}: {s}", .{ w.path, w.line, w.col, msg })
+        else
+            diag.set("{s}: {s}", .{ w.path, msg });
+    }
+};
+
 /// Find "needle" (quoted) in the source to give semantic errors a line:column.
 fn locate(source: []const u8, needle: []const u8) struct { line: usize, col: usize } {
     var q_buf: [128]u8 = undefined;
@@ -694,8 +733,7 @@ fn locate(source: []const u8, needle: []const u8) struct { line: usize, col: usi
 
 const Resolver = struct {
     arena: std.mem.Allocator,
-    path: []const u8,
-    source: []const u8,
+    origin: Origin,
     diag: *Diag,
     palette: *const Palette,
     glyphs: std.ArrayList(u21) = .empty,
@@ -704,11 +742,7 @@ const Resolver = struct {
     fn fail(self: *Resolver, needle: []const u8, comptime fmt: []const u8, args: anytype) LoadError {
         var mbuf: [400]u8 = undefined;
         const m = std.fmt.bufPrint(&mbuf, fmt, args) catch "invalid value";
-        const loc = locate(self.source, needle);
-        if (loc.line > 0)
-            self.diag.set("{s}:{d}:{d}: {s}", .{ self.path, loc.line, loc.col, m })
-        else
-            self.diag.set("{s}: {s}", .{ self.path, m });
+        self.origin.set(self.diag, needle, m);
         return error.Invalid;
     }
 
@@ -953,7 +987,7 @@ const Resolver = struct {
 };
 
 /// Resolve a parsed Config: palette, colors, formats, actions, glyph set.
-pub fn resolve(arena: std.mem.Allocator, cfg: Config, path: []const u8, source: []const u8, diag: *Diag) LoadError!Loaded {
+pub fn resolve(arena: std.mem.Allocator, cfg: Config, origin: Origin, diag: *Diag) LoadError!Loaded {
     // Palette: fixed names first, then extras (which may also reference palette names).
     var names: std.ArrayList([]const u8) = .empty;
     var values: std.ArrayList(Argb) = .empty;
@@ -962,8 +996,8 @@ pub fn resolve(arena: std.mem.Allocator, cfg: Config, path: []const u8, source: 
         if (comptime std.mem.eql(u8, fname, "extra")) continue;
         const hex = @field(cfg.colors, fname);
         const v = color.parseHex(hex) catch {
-            const loc = locate(source, hex);
-            diag.set("{s}:{d}:{d}: colors.{s}: '{s}' is not #rrggbb or #rrggbbaa", .{ path, loc.line, loc.col, fname, hex });
+            var mbuf: [300]u8 = undefined;
+            origin.set(diag, hex, std.fmt.bufPrint(&mbuf, "colors.{s}: '{s}' is not #rrggbb or #rrggbbaa", .{ fname, hex }) catch "invalid color");
             return error.Invalid;
         };
         try names.append(arena, fname);
@@ -972,8 +1006,8 @@ pub fn resolve(arena: std.mem.Allocator, cfg: Config, path: []const u8, source: 
     for (cfg.colors.extra) |e| {
         palette = .{ .names = names.items, .values = values.items };
         const v = palette.resolve(e.value) orelse {
-            const loc = locate(source, e.value);
-            diag.set("{s}:{d}:{d}: colors.extra '{s}': unknown color '{s}'", .{ path, loc.line, loc.col, e.name, e.value });
+            var mbuf: [300]u8 = undefined;
+            origin.set(diag, e.value, std.fmt.bufPrint(&mbuf, "colors.extra '{s}': unknown color '{s}'", .{ e.name, e.value }) catch "unknown color");
             return error.Invalid;
         };
         try names.append(arena, e.name);
@@ -982,7 +1016,7 @@ pub fn resolve(arena: std.mem.Allocator, cfg: Config, path: []const u8, source: 
     const pal = try arena.create(Palette);
     pal.* = .{ .names = names.items, .values = values.items };
 
-    var r: Resolver = .{ .arena = arena, .path = path, .source = source, .diag = diag, .palette = pal };
+    var r: Resolver = .{ .arena = arena, .origin = origin, .diag = diag, .palette = pal };
 
     // Bar sanity.
     const b = cfg.bar;
@@ -1046,14 +1080,43 @@ pub fn resolve(arena: std.mem.Allocator, cfg: Config, path: []const u8, source: 
     };
 }
 
-/// Parse + resolve in one go.
-pub fn load(gpa: std.mem.Allocator, arena: std.mem.Allocator, path: []const u8, source: [:0]const u8, diag: *Diag) LoadError!Loaded {
-    const cfg = try parse(gpa, arena, path, source, diag);
-    return resolve(arena, cfg, path, source, diag);
+/// The global (system-wide) config a file with `.merge_global = true` is applied onto.
+pub const Global = struct {
+    path: []const u8,
+    /// The file's contents, or null if it cannot be read. Called only when merging.
+    read: *const fn (arena: std.mem.Allocator, path: []const u8) ?[:0]const u8,
+};
+
+/// Parse + resolve in one go. With `.merge_global = true` the file is applied on top of
+/// `global` (when there is one and it is not this same file).
+pub fn load(gpa: std.mem.Allocator, arena: std.mem.Allocator, path: []const u8, source: [:0]const u8, global: ?Global, diag: *Diag) LoadError!Loaded {
+    const own = try parse(gpa, arena, path, source, diag);
+    if (!own.merge_global) return resolve(arena, own, .{ .path = path, .source = source }, diag);
+
+    const g = global orelse
+        return withWarning(arena, try resolve(arena, own, .{ .path = path, .source = source }, diag), "merge_global: no global config found; using this file alone", .{});
+    if (std.mem.eql(u8, g.path, path)) return resolve(arena, own, .{ .path = path, .source = source }, diag);
+    const gsrc = g.read(arena, g.path) orelse
+        return withWarning(arena, try resolve(arena, own, .{ .path = path, .source = source }, diag), "merge_global: cannot read {s}; using this file alone", .{g.path});
+
+    const base = try parse(gpa, arena, g.path, gsrc, diag);
+    const merged = try parseOnto(gpa, arena, path, source, base, diag);
+    var l = try resolve(arena, merged, .{ .path = path, .source = source, .base_path = g.path, .base_source = gsrc }, diag);
+    l.merged_onto = g.path;
+    return l;
+}
+
+fn withWarning(arena: std.mem.Allocator, l: Loaded, comptime fmt: []const u8, args: anytype) LoadError!Loaded {
+    var out = l;
+    const w = try arena.alloc([]const u8, l.warnings.len + 1);
+    @memcpy(w[0..l.warnings.len], l.warnings);
+    w[l.warnings.len] = try std.fmt.allocPrint(arena, fmt, args);
+    out.warnings = w;
+    return out;
 }
 
 pub fn defaults(arena: std.mem.Allocator, diag: *Diag) LoadError!Loaded {
-    return resolve(arena, .{}, "<defaults>", "", diag);
+    return resolve(arena, .{}, .{ .path = "<defaults>", .source = "" }, diag);
 }
 
 // =============================================================== tests
@@ -1061,7 +1124,86 @@ pub fn defaults(arena: std.mem.Allocator, diag: *Diag) LoadError!Loaded {
 const testing = std.testing;
 
 fn testLoad(src: [:0]const u8, diag: *Diag, arena: std.mem.Allocator) LoadError!Loaded {
-    return load(testing.allocator, arena, "config.zon", src, diag);
+    return load(testing.allocator, arena, "config.zon", src, null, diag);
+}
+
+const TestGlobal = struct {
+    var source: ?[:0]const u8 = null;
+    fn read(_: std.mem.Allocator, _: []const u8) ?[:0]const u8 {
+        return source;
+    }
+    const global: Global = .{ .path = "/etc/xdg/bar/config.zon", .read = read };
+};
+
+fn testLoadMerged(src: [:0]const u8, global_src: ?[:0]const u8, diag: *Diag, arena: std.mem.Allocator) LoadError!Loaded {
+    TestGlobal.source = global_src;
+    return load(testing.allocator, arena, "config.zon", src, TestGlobal.global, diag);
+}
+
+test "merge_global: the user file is applied on top of the global one" {
+    var a = std.heap.ArenaAllocator.init(testing.allocator);
+    defer a.deinit();
+    var d: Diag = .{};
+    const global =
+        \\.{ .bar = .{ .height = 32, .layer = .overlay, .border = .{ .width = 2 } },
+        \\   .layout = .{ .left = .{ "clock", "cpu" }, .center = .{}, .right = .{} } }
+    ;
+    const l = try testLoadMerged(
+        \\.{ .merge_global = true, .bar = .{ .height = 30, .border = .{ .color = "#ffffff" } },
+        \\   .layout = .{ .left = .{"memory"} } }
+    , global, &d, a.allocator());
+    // User wins where it sets a field, nested ones included...
+    try testing.expectEqual(@as(u16, 30), l.raw.bar.height);
+    try testing.expectEqual(@as(Argb, 0xffffffff), l.border_color);
+    // ...the global value stays where it does not...
+    try testing.expectEqual(.overlay, l.raw.bar.layer);
+    try testing.expectEqual(@as(u16, 2), l.raw.bar.border.width);
+    try testing.expectEqual(@as(usize, 0), l.raw.layout.center.len);
+    // ...lists are replaced, not appended, and built-in defaults fill the rest.
+    try testing.expectEqual(@as(usize, 1), l.modules.len);
+    try testing.expectEqualStrings("memory", l.modules[0].name);
+    try testing.expectEqual(.bottom, l.raw.bar.position);
+    try testing.expectEqualStrings("/etc/xdg/bar/config.zon", l.merged_onto.?);
+    try testing.expectEqual(@as(usize, 0), l.warnings.len);
+}
+
+test "merge_global: off by default, missing or unreadable global warns" {
+    var a = std.heap.ArenaAllocator.init(testing.allocator);
+    defer a.deinit();
+    var d: Diag = .{};
+    // Not opted in: the global file is ignored.
+    const off = try testLoadMerged(".{ .bar = .{ .height = 30 } }", ".{ .bar = .{ .layer = .overlay } }", &d, a.allocator());
+    try testing.expectEqual(.top, off.raw.bar.layer);
+    try testing.expect(off.merged_onto == null);
+    // Opted in, global unreadable: this file alone, with a warning.
+    const unread = try testLoadMerged(".{ .merge_global = true }", null, &d, a.allocator());
+    try testing.expect(unread.merged_onto == null);
+    try testing.expectEqual(@as(usize, 1), unread.warnings.len);
+    // Opted in, no global config at all.
+    const none = try load(testing.allocator, a.allocator(), "config.zon", ".{ .merge_global = true }", null, &d);
+    try testing.expectEqual(@as(usize, 1), none.warnings.len);
+    // The global file itself setting merge_global merges nothing.
+    TestGlobal.source = ".{ .merge_global = true }";
+    const self_ = try load(testing.allocator, a.allocator(), TestGlobal.global.path, ".{ .merge_global = true }", TestGlobal.global, &d);
+    try testing.expect(self_.merged_onto == null);
+    try testing.expectEqual(@as(usize, 0), self_.warnings.len);
+}
+
+test "merge_global: errors point at the file holding the bad value" {
+    var a = std.heap.ArenaAllocator.init(testing.allocator);
+    defer a.deinit();
+    var d: Diag = .{};
+    // Syntax/schema errors in the global file name the global file.
+    try testing.expectError(error.ParseZon, testLoadMerged(".{ .merge_global = true }", ".{ .colour = 1 }", &d, a.allocator()));
+    try testing.expectEqualStrings("/etc/xdg/bar/config.zon:1:5: unknown field 'colour'", d.msg);
+    // A bad value inherited from the global file is located there.
+    try testing.expectError(error.Invalid, testLoadMerged(
+        \\.{ .merge_global = true }
+    ,
+        \\.{
+        \\  .colors = .{ .ember = "nope" } }
+    , &d, a.allocator()));
+    try testing.expect(std.mem.startsWith(u8, d.msg, "/etc/xdg/bar/config.zon:2:"));
 }
 
 test "defaults resolve and match the Ember theme" {

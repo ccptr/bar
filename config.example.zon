@@ -1,6 +1,7 @@
 // bar: every option with its built-in default (the "Ember" theme).
 //
-// Copy only what you want to change into ~/.config/bar/config.zon; unspecified fields
+// Copy only what you want to change into ~/.config/bar/config.zon (or, system-wide,
+// /etc/xdg/bar/config.zon, used when there is no user file); unspecified fields
 // keep these defaults. Unknown fields are rejected with file:line:column.
 // Reload a running bar with:  pkill -USR2 -x bar
 //
@@ -393,4 +394,5 @@
     .instances = .{},
 
     .watch = false, // reload when the config directory changes (one inotify watch)
+    .merge_global = false, // apply this file on top of the global config instead of replacing it
 }
