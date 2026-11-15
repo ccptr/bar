@@ -7,7 +7,11 @@
  * bar_pw_dispatch() iterates the loop without blocking. No pw_thread_loop.
  *
  * Tracks the default sink (metadata "default.audio.sink"), its channelVolumes and mute
- * from the node's Props param, and sets them the same way.
+ * from the node's Props param. Setting them goes through the card's active Route when
+ * the sink belongs to one (device.id + card.profile.device), like wpctl and
+ * pipewire-pulse: on an ALSA card the volume lives on the route (hardware mixer), and a
+ * Props write on the node only changes the node's copy, which nothing plays through.
+ * Sinks without a card (virtual, filter, Bluetooth-less nodes) get node Props.
  */
 #include "pw.h"
 
@@ -18,6 +22,7 @@
 #include <pipewire/pipewire.h>
 #include <pipewire/extensions/metadata.h>
 #include <spa/param/props.h>
+#include <spa/param/route.h>
 #include <spa/pod/builder.h>
 #include <spa/pod/iter.h>
 #include <spa/pod/parser.h>
@@ -55,6 +60,13 @@ struct bar_pw {
 	struct spa_hook sink_listener;
 	uint32_t sink_id;
 
+	/* The sink's card and its active output route for route_device (-1: unknown). */
+	struct pw_device *device;
+	struct spa_hook device_listener;
+	uint32_t device_id;
+	int32_t route_device;
+	int32_t route_index;
+
 	float volumes[MAX_CH];
 	uint32_t n_ch;
 	int muted;
@@ -89,6 +101,23 @@ static void notify(struct bar_pw *p)
 }
 
 /* ------------------------------------------------------------------ sink node */
+
+static void bind_device(struct bar_pw *p, uint32_t device_id, int32_t route_device);
+
+/* The node's full properties (the registry global carries only a subset) say which
+ * card it belongs to (device.id) and which of the card's route devices it plays
+ * through (card.profile.device). */
+static void node_info(void *data, const struct pw_node_info *info)
+{
+	struct bar_pw *p = data;
+	if (!(info->change_mask & PW_NODE_CHANGE_MASK_PROPS) || !info->props)
+		return;
+	const char *dev = spa_dict_lookup(info->props, PW_KEY_DEVICE_ID);
+	const char *route = spa_dict_lookup(info->props, "card.profile.device");
+	DBG("sink device.id=%s card.profile.device=%s\n", dev ? dev : "-", route ? route : "-");
+	bind_device(p, dev ? (uint32_t)strtoul(dev, NULL, 10) : SPA_ID_INVALID,
+		    route ? (int32_t)strtol(route, NULL, 10) : -1);
+}
 
 static void node_param(void *data, int seq, uint32_t id, uint32_t index, uint32_t next,
 		       const struct spa_pod *param)
@@ -134,11 +163,69 @@ static void node_param(void *data, int seq, uint32_t id, uint32_t index, uint32_
 
 static const struct pw_node_events node_events = {
 	PW_VERSION_NODE_EVENTS,
+	.info = node_info,
 	.param = node_param,
 };
 
+/* ------------------------------------------------------------------ sink card */
+
+static void device_param(void *data, int seq, uint32_t id, uint32_t index, uint32_t next,
+			 const struct spa_pod *param)
+{
+	struct bar_pw *p = data;
+	(void)seq; (void)index; (void)next;
+	if (id != SPA_PARAM_Route || param == NULL)
+		return;
+	int32_t route_index, route_device;
+	uint32_t dir;
+	if (spa_pod_parse_object(param, SPA_TYPE_OBJECT_ParamRoute, NULL,
+				 SPA_PARAM_ROUTE_index, SPA_POD_Int(&route_index),
+				 SPA_PARAM_ROUTE_direction, SPA_POD_Id(&dir),
+				 SPA_PARAM_ROUTE_device, SPA_POD_Int(&route_device)) < 0)
+		return;
+	DBG("route index=%d dir=%u device=%d\n", route_index, dir, route_device);
+	if (dir == SPA_DIRECTION_OUTPUT && route_device == p->route_device)
+		p->route_index = route_index;
+}
+
+static const struct pw_device_events device_events = {
+	PW_VERSION_DEVICE_EVENTS,
+	.param = device_param,
+};
+
+static void unbind_device(struct bar_pw *p)
+{
+	if (p->device) {
+		spa_hook_remove(&p->device_listener);
+		pw_proxy_destroy((struct pw_proxy *)p->device);
+		p->device = NULL;
+	}
+	p->device_id = SPA_ID_INVALID;
+	p->route_device = -1;
+	p->route_index = -1;
+}
+
+static void bind_device(struct bar_pw *p, uint32_t device_id, int32_t route_device)
+{
+	if (p->device && device_id == p->device_id && route_device == p->route_device)
+		return;
+	unbind_device(p);
+	if (device_id == SPA_ID_INVALID || route_device < 0)
+		return;
+	p->device = pw_registry_bind(p->registry, device_id, PW_TYPE_INTERFACE_Device,
+				     PW_VERSION_DEVICE, 0);
+	if (!p->device)
+		return;
+	p->device_id = device_id;
+	p->route_device = route_device;
+	pw_device_add_listener(p->device, &p->device_listener, &device_events, p);
+	uint32_t ids[] = { SPA_PARAM_Route };
+	pw_device_subscribe_params(p->device, ids, 1);
+}
+
 static void unbind_sink(struct bar_pw *p)
 {
+	unbind_device(p);
 	if (p->sink) {
 		spa_hook_remove(&p->sink_listener);
 		pw_proxy_destroy((struct pw_proxy *)p->sink);
@@ -315,6 +402,9 @@ struct bar_pw *bar_pw_new(bar_pw_cb cb, void *data)
 	p->data = data;
 	p->sink_id = SPA_ID_INVALID;
 	p->metadata_id = SPA_ID_INVALID;
+	p->device_id = SPA_ID_INVALID;
+	p->route_device = -1;
+	p->route_index = -1;
 
 	p->loop = pw_loop_new(NULL);
 	if (!p->loop)
@@ -363,24 +453,45 @@ int bar_pw_dispatch(struct bar_pw *p)
 	return p->failed ? -1 : 0;
 }
 
+static struct spa_pod *build_props(struct spa_pod_builder *b, uint32_t param_id, const float *vols, uint32_t n, int mute)
+{
+	struct spa_pod_frame f;
+	spa_pod_builder_push_object(b, &f, SPA_TYPE_OBJECT_Props, param_id);
+	if (vols && n > 0) {
+		spa_pod_builder_prop(b, SPA_PROP_channelVolumes, 0);
+		spa_pod_builder_array(b, sizeof(float), SPA_TYPE_Float, n, vols);
+	}
+	if (mute >= 0) {
+		spa_pod_builder_prop(b, SPA_PROP_mute, 0);
+		spa_pod_builder_bool(b, mute != 0);
+	}
+	return spa_pod_builder_pop(b, &f);
+}
+
 static void set_props(struct bar_pw *p, const float *vols, uint32_t n, int mute)
 {
 	if (!p->sink)
 		return;
 	uint8_t buf[1024];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
-	struct spa_pod_frame f;
-	spa_pod_builder_push_object(&b, &f, SPA_TYPE_OBJECT_Props, SPA_PARAM_Props);
-	if (vols && n > 0) {
-		spa_pod_builder_prop(&b, SPA_PROP_channelVolumes, 0);
-		spa_pod_builder_array(&b, sizeof(float), SPA_TYPE_Float, n, vols);
+	if (p->device && p->route_index >= 0) {
+		/* Card sink: set the active route, and save it like wpctl does. */
+		DBG("set route index=%d device=%d\n", p->route_index, p->route_device);
+		struct spa_pod_frame f;
+		spa_pod_builder_push_object(&b, &f, SPA_TYPE_OBJECT_ParamRoute, SPA_PARAM_Route);
+		spa_pod_builder_add(&b,
+				    SPA_PARAM_ROUTE_index, SPA_POD_Int(p->route_index),
+				    SPA_PARAM_ROUTE_device, SPA_POD_Int(p->route_device),
+				    0);
+		spa_pod_builder_prop(&b, SPA_PARAM_ROUTE_props, 0);
+		build_props(&b, SPA_PARAM_Route, vols, n, mute);
+		spa_pod_builder_prop(&b, SPA_PARAM_ROUTE_save, 0);
+		spa_pod_builder_bool(&b, true);
+		struct spa_pod *pod = spa_pod_builder_pop(&b, &f);
+		pw_device_set_param(p->device, SPA_PARAM_Route, 0, pod);
+		return;
 	}
-	if (mute >= 0) {
-		spa_pod_builder_prop(&b, SPA_PROP_mute, 0);
-		spa_pod_builder_bool(&b, mute != 0);
-	}
-	struct spa_pod *pod = spa_pod_builder_pop(&b, &f);
-	pw_node_set_param(p->sink, SPA_PARAM_Props, 0, pod);
+	pw_node_set_param(p->sink, SPA_PARAM_Props, 0, build_props(&b, SPA_PARAM_Props, vols, n, mute));
 }
 
 void bar_pw_set_volume(struct bar_pw *p, int pct)

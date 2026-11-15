@@ -84,9 +84,14 @@ pub const PointerState = struct {
     y: i32 = 0,
     hover: ?usize = null,
     serial: u32 = 0,
-    scroll_acc: [2]i32 = .{ 0, 0 },
-    finger_acc: [2]f64 = .{ 0, 0 },
-    source: u32 = 0,
+    /// Wheel notches (axis_value120 units) not yet turned into steps.
+    wheel_acc: i32 = 0,
+    /// Continuous scrolling (touchpad) distance not yet turned into steps.
+    smooth_acc: f64 = 0,
+    /// Vertical axis events of the current wl_pointer frame, applied on frame.
+    frame_axis: f64 = 0,
+    frame_has_axis: bool = false,
+    frame_has_value120: bool = false,
 };
 
 pub const App = struct {
@@ -801,6 +806,8 @@ pub const App = struct {
         const self = app;
         self.setHover(null, 0);
         self.ptr.bar = null;
+        self.ptr.wheel_acc = 0;
+        self.ptr.smooth_acc = 0;
     }
     fn onMotion(_: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, x: c.wl_fixed_t, y: c.wl_fixed_t) callconv(.c) void {
         app.pointerMoved(x, y);
@@ -868,37 +875,46 @@ pub const App = struct {
         }
     }
 
+    // Scrolling. The events of one scroll arrive as a group closed by wl_pointer.frame,
+    // in no fixed order (Hyprland sends axis before axis_source), so they are collected
+    // and applied on frame: a wheel reports notches through axis_value120, anything
+    // else (touchpads, or wheels on a compositor without value120) only through the
+    // continuous axis value, of which `smooth_step` makes one step (one notch's worth).
     fn onAxis(_: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, axis: u32, value: c.wl_fixed_t) callconv(.c) void {
-        const self = app;
         if (axis != c.WL_POINTER_AXIS_VERTICAL_SCROLL) return;
-        // Wheel motion arrives as axis_value120; only continuous sources accumulate here.
-        if (self.ptr.source == c.WL_POINTER_AXIS_SOURCE_WHEEL) return;
-        self.ptr.finger_acc[0] += @as(f64, @floatFromInt(value)) / 256.0;
-        const step = 15.0;
-        var steps: i32 = 0;
-        while (self.ptr.finger_acc[0] >= step) : (self.ptr.finger_acc[0] -= step) steps += 1;
-        while (self.ptr.finger_acc[0] <= -step) : (self.ptr.finger_acc[0] += step) steps -= 1;
-        if (steps != 0) self.scrollSteps(steps);
+        app.ptr.frame_axis += @as(f64, @floatFromInt(value)) / 256.0;
+        app.ptr.frame_has_axis = true;
     }
-    fn onAxisSource(_: ?*anyopaque, _: ?*c.struct_wl_pointer, src: u32) callconv(.c) void {
-        app.ptr.source = src;
+    fn onAxisSource(_: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32) callconv(.c) void {}
+    fn onAxisStop(_: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, axis: u32) callconv(.c) void {
+        if (axis == c.WL_POINTER_AXIS_VERTICAL_SCROLL) app.ptr.smooth_acc = 0;
     }
-    fn onAxisStop(_: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, _: u32) callconv(.c) void {
-        app.ptr.finger_acc = .{ 0, 0 };
+    fn onValue120(_: ?*anyopaque, _: ?*c.struct_wl_pointer, axis: u32, v120: i32) callconv(.c) void {
+        if (axis != c.WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+        app.ptr.wheel_acc += v120;
+        app.ptr.frame_has_value120 = true;
     }
     fn onFrameP(_: ?*anyopaque, _: ?*c.struct_wl_pointer) callconv(.c) void {
-        app.ptr.source = c.WL_POINTER_AXIS_SOURCE_WHEEL;
-    }
-    fn onDiscrete(_: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, _: i32) callconv(.c) void {}
-    fn onValue120(_: ?*anyopaque, _: ?*c.struct_wl_pointer, axis: u32, v120: i32) callconv(.c) void {
         const self = app;
-        if (axis != c.WL_POINTER_AXIS_VERTICAL_SCROLL) return;
-        self.ptr.scroll_acc[0] += v120;
+        const p = &self.ptr;
+        defer {
+            p.frame_axis = 0;
+            p.frame_has_axis = false;
+            p.frame_has_value120 = false;
+        }
         var steps: i32 = 0;
-        while (self.ptr.scroll_acc[0] >= 120) : (self.ptr.scroll_acc[0] -= 120) steps += 1;
-        while (self.ptr.scroll_acc[0] <= -120) : (self.ptr.scroll_acc[0] += 120) steps -= 1;
+        if (p.frame_has_value120) {
+            while (p.wheel_acc >= 120) : (p.wheel_acc -= 120) steps += 1;
+            while (p.wheel_acc <= -120) : (p.wheel_acc += 120) steps -= 1;
+        } else if (p.frame_has_axis) {
+            const smooth_step = 15.0;
+            p.smooth_acc += p.frame_axis;
+            while (p.smooth_acc >= smooth_step) : (p.smooth_acc -= smooth_step) steps += 1;
+            while (p.smooth_acc <= -smooth_step) : (p.smooth_acc += smooth_step) steps -= 1;
+        }
         if (steps != 0) self.scrollSteps(steps);
     }
+    fn onDiscrete(_: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, _: i32) callconv(.c) void {}
     fn onRelDir(_: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, _: u32) callconv(.c) void {}
 
     const pointer_listener: c.struct_wl_pointer_listener = .{

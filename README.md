@@ -99,10 +99,13 @@ PipeWire runs with `context.num-data-loops = 0` and without module-rt.
 * Battery/backlight: `NETLINK_KOBJECT_UEVENT`. Brightness is set with logind's
   `Session.SetBrightness` over sd-bus. Power profile: `ActiveProfile` and
   `PropertiesChanged` on `org.freedesktop.UPower.PowerProfiles`.
-* Volume: PipeWire's native API through a ~300-line C shim (`src/pw.c`). PipeWire's
+* Volume: PipeWire's native API through a ~400-line C shim (`src/pw.c`). PipeWire's
   client API is `static inline` vtable macros that translate-c can't handle. It
-  tracks the default sink from the `default` metadata and reads/sets
-  `channelVolumes`/`mute` on its Props (cubic scale, like wpctl).
+  tracks the default sink from the `default` metadata and reads
+  `channelVolumes`/`mute` from its Props (cubic scale, like wpctl). Setting them goes
+  through the card's active Route when the sink belongs to a card (as wpctl and
+  pipewire-pulse do): on ALSA the volume lives on the route, and a Props write on the
+  node changes only the node's copy. Sinks without a card get node Props.
 
 **Rendering**: pixman + fcft in software.
 * Every glyph a format, icon list or label can produce is rasterized once at load
