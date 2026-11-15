@@ -128,10 +128,10 @@ once.
   only. Each callback computes progress from its timestamp (Hyprland's timestamps
   are `CLOCK_MONOTONIC` ms), renders the pills that are still moving, commits, and
   requests another callback only while something is still moving.
-* The fps cap (`animation.fps`, default 30): a callback that arrives sooner than
-  1/fps after the last rendered frame re-requests a callback without rendering.
-  `fps = 0` removes the cap, so every frame callback renders at the display's refresh
-  rate. There is no upper limit, and any value above the refresh rate acts like 0.
+* The fps cap (`animation.fps`). The default, 0, means no cap: every frame callback
+  renders, at the display's refresh rate. With a cap, a callback that arrives sooner
+  than 1/fps after the last rendered frame re-requests a callback without rendering.
+  There is no upper limit, and any value above the refresh rate acts like 0.
 * `animation.mode = .instant` never requests a frame callback.
 
 Transitions (durations and easings are configurable under `animation`; a duration of 0
@@ -177,16 +177,20 @@ event, without moving the pointer or switching Hyprland's workspace.
 | Metric | Waybar today | Target | bar |
 |---|---|---|---|
 | Idle CPU (60 s) | ~90–330 ms/min | < 20 ms/min | **0 ms/min** in ticks (0 ticks in 2×60 s); 4.9 ms/min by schedstat |
-| Bar CPU, low-battery flash (smooth edges, defaults) | ~3,900 ms/min | < 300 ms/min | **51 ms/min** (60 by ticks) |
-| Hyprland CPU added by the flash (smooth edges, defaults) | ~+5,800 ms/min | < 1,000 ms/min | **+550 ms/min** |
-| One hover fade (bar / Hyprland) | — | measure | **0.5 ms / 5.6 ms** |
-| One workspace switch (bar / Hyprland) | — | measure | **0.6 ms / 7.8 ms** (slide + dot fades) |
+| Bar CPU, low-battery flash (smooth edges, 30 fps cap) | ~3,900 ms/min | < 300 ms/min | **51 ms/min** (60 by ticks) |
+| Hyprland CPU added by the flash (smooth edges, 30 fps cap) | ~+5,800 ms/min | < 1,000 ms/min | **+550 ms/min** |
+| One hover fade, 30 fps cap (bar / Hyprland) | — | measure | **0.5 ms / 5.6 ms** |
+| One workspace switch, 30 fps cap (bar / Hyprland) | — | measure | **0.6 ms / 7.8 ms** (slide + dot fades) |
 | Frame callbacks or timers while nothing animates | — | 0 | **0** frame callbacks; only the scheduled timers (below) |
 | RSS (VmRSS) | ~57 MB | < 10 MB | **6.4–6.9 MB** (16–20 MB before the post-startup trim) |
 | Processes spawned while idle | 0 | 0 | **0** |
 | Time from start to first frame | — | < 50 ms | **33–39 ms**, complete (every module already filled) |
 | Hyprland CPU added while idle | — | — | **≈0** (−1 to +12 ms/min, within noise) |
 | Threads | many | 1 | **1** |
+
+The flash and transition rows were measured with `fps = 30`, the default at the time.
+The default is now 0 (uncapped, which is 60 fps on this 60 Hz display). See "30 fps vs
+60 fps" below for what that costs: a little more bar CPU, about the same for Hyprland.
 
 Idle wakeups, from `strace` over 60 s: 7 of the bar's own timer expiries (clock 1;
 cpu/memory/Wi-Fi signal/battery coalesced into 6), plus one wakeup per socket2 batch
@@ -199,7 +203,7 @@ byte-compare. 4 Wayland commits happened (cpu/memory text changes). No frame cal
 | Flash mode | Tier | Bar CPU | Hyprland added |
 |---|---|---|---|
 | **Hard flips** (`.instant`) | ≤20% (2 s) | 6 ms/min | ≈ +50 ms/min (one baseline window was disturbed; the quiet pair gave +52) |
-| **Smooth edges** (default, 30 fps) | ≤20% (2 s) | 51 ms/min | **+550 ms/min** |
+| **Smooth edges** (default mode, 30 fps) | ≤20% (2 s) | 51 ms/min | **+550 ms/min** |
 | **Continuous sine pulse** (test-only, 30 fps) | ≤20% (2 s) | 212 ms/min | +2,880 ms/min |
 | Continuous pulse, 60 fps | ≤20% (2 s) | 270 ms/min | +2,964 ms/min |
 | Hard flips | ≤5% (0.4 s) | 25 ms/min | +265 ms/min |
@@ -226,7 +230,8 @@ The cap saves the bar 15–25% of its own CPU but saves Hyprland almost nothing.
 Hyprland's cost is per vsync wakeup: a skipped callback still means an (empty)
 commit and a compositor wakeup at 60 Hz. In feel, the 100–200 ms fades look smooth
 at 30 fps (3–6 frames each); 60 fps is slightly silkier on the workspace slide. The
-default stays at 30.
+default is 0 (uncapped, 60 fps here) for that smoothness; `fps = 30` saves some bar
+CPU.
 
 ### Subsurfaces vs one surface with tight damage
 

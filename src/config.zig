@@ -145,7 +145,7 @@ pub const Animation = struct {
     mode: enum { smooth, instant } = .smooth,
     /// Frame-rate cap while animating. 0 = no cap: render on every frame callback, at the
     /// display's refresh rate. A value above the refresh rate behaves the same as 0.
-    fps: u32 = 30,
+    fps: u32 = 0,
     /// Give each pill its own desync subsurface. Off by default: on Hyprland 0.57 one
     /// surface with tight damage measured cheaper (see README, "Measurements").
     subsurfaces: bool = false,

@@ -84,24 +84,26 @@ def sample(pids, secs, trigger=None, period=1.0):
 
 SCENARIOS = {
     # name: (config overrides, env, trigger signal or None, trigger period s)
-    "idle":            ("", {}, None, 1.0),
-    "flash-smooth":    ("", {"BAR_TEST_BATTERY": "18,Discharging"}, None, 1.0),
+    # fps is pinned (30, or 60 for the -60 variants) so results stay comparable
+    # whatever the default is.
+    "idle":            (".animation = .{ .fps = 30 },", {}, None, 1.0),
+    "flash-smooth":    (".animation = .{ .fps = 30 },", {"BAR_TEST_BATTERY": "18,Discharging"}, None, 1.0),
     "flash-smooth-60": (".animation = .{ .fps = 60 },", {"BAR_TEST_BATTERY": "18,Discharging"}, None, 1.0),
-    "flash-instant":   (".animation = .{ .mode = .instant },", {"BAR_TEST_BATTERY": "18,Discharging"}, None, 1.0),
-    "flash-pulse":     ("", {"BAR_TEST_BATTERY": "18,Discharging", "BAR_TEST_PULSE": "1"}, None, 1.0),
+    "flash-instant":   (".animation = .{ .mode = .instant, .fps = 30 },", {"BAR_TEST_BATTERY": "18,Discharging"}, None, 1.0),
+    "flash-pulse":     (".animation = .{ .fps = 30 },", {"BAR_TEST_BATTERY": "18,Discharging", "BAR_TEST_PULSE": "1"}, None, 1.0),
     "flash-pulse-60":  (".animation = .{ .fps = 60 },", {"BAR_TEST_BATTERY": "18,Discharging", "BAR_TEST_PULSE": "1"}, None, 1.0),
-    "flash-smooth-single": (".animation = .{ .subsurfaces = false },", {"BAR_TEST_BATTERY": "18,Discharging"}, None, 1.0),
-    "flash-smooth-sub": (".animation = .{ .subsurfaces = true },", {"BAR_TEST_BATTERY": "18,Discharging"}, None, 1.0),
-    "idle-sub":        (".animation = .{ .subsurfaces = true },", {}, None, 1.0),
-    "flash5-smooth":   ("", {"BAR_TEST_BATTERY": "4,Discharging"}, None, 1.0),
-    "flash5-instant":  (".animation = .{ .mode = .instant },", {"BAR_TEST_BATTERY": "4,Discharging"}, None, 1.0),
-    "hover":           ("", {"BAR_TEST_HOVER": "cpu"}, SIGRT + 1, 1.0),
+    "flash-smooth-single": (".animation = .{ .subsurfaces = false, .fps = 30 },", {"BAR_TEST_BATTERY": "18,Discharging"}, None, 1.0),
+    "flash-smooth-sub": (".animation = .{ .subsurfaces = true, .fps = 30 },", {"BAR_TEST_BATTERY": "18,Discharging"}, None, 1.0),
+    "idle-sub":        (".animation = .{ .subsurfaces = true, .fps = 30 },", {}, None, 1.0),
+    "flash5-smooth":   (".animation = .{ .fps = 30 },", {"BAR_TEST_BATTERY": "4,Discharging"}, None, 1.0),
+    "flash5-instant":  (".animation = .{ .mode = .instant, .fps = 30 },", {"BAR_TEST_BATTERY": "4,Discharging"}, None, 1.0),
+    "hover":           (".animation = .{ .fps = 30 },", {"BAR_TEST_HOVER": "cpu"}, SIGRT + 1, 1.0),
     "hover-60":        (".animation = .{ .fps = 60 },", {"BAR_TEST_HOVER": "cpu"}, SIGRT + 1, 1.0),
-    "hover-single":    (".animation = .{ .subsurfaces = false },", {"BAR_TEST_HOVER": "cpu"}, SIGRT + 1, 1.0),
-    "ws":              ("", {}, SIGRT + 4, 1.0),
+    "hover-single":    (".animation = .{ .subsurfaces = false, .fps = 30 },", {"BAR_TEST_HOVER": "cpu"}, SIGRT + 1, 1.0),
+    "ws":              (".animation = .{ .fps = 30 },", {}, SIGRT + 4, 1.0),
     "ws-60":           (".animation = .{ .fps = 60 },", {}, SIGRT + 4, 1.0),
-    "ws-single":       (".animation = .{ .subsurfaces = false },", {}, SIGRT + 4, 1.0),
-    "ws-instant":      (".animation = .{ .mode = .instant },", {}, SIGRT + 4, 1.0),
+    "ws-single":       (".animation = .{ .subsurfaces = false, .fps = 30 },", {}, SIGRT + 4, 1.0),
+    "ws-instant":      (".animation = .{ .mode = .instant, .fps = 30 },", {}, SIGRT + 4, 1.0),
 }
 
 def write_config(path, extra, position):
