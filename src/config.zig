@@ -100,7 +100,7 @@ pub const Colors = struct {
 };
 
 pub const Bar = struct {
-    position: enum { top, bottom } = .top,
+    position: enum { top, bottom } = .bottom,
     layer: enum { background, bottom, top, overlay } = .top,
     height: u16 = 28,
     /// Reserve space (exclusive zone = height) so windows don't overlap the bar.

@@ -25,7 +25,7 @@
 //   hide_when_empty    hide when the source is unavailable
 .{
     .bar = .{
-        .position = .top, // .top or .bottom
+        .position = .bottom, // .top or .bottom
         .layer = .top, // .background, .bottom, .top or .overlay
         .height = 28, // bar height in px
         .exclusive = true, // reserve space (exclusive zone = height)
