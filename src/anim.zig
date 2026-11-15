@@ -117,14 +117,15 @@ pub const ColorTween = Tween(color.Argb);
 pub const IntTween = Tween(i32);
 
 /// Frame-rate cap. A callback earlier than 1/fps after the last rendered frame is skipped
-/// (the caller re-requests a callback without rendering).
+/// (the caller re-requests a callback without rendering). fps = 0 means no cap, and so
+/// does any fps above the display's refresh rate (every callback renders).
 pub const Pacer = struct {
     interval_ms: u32,
     last: u32 = 0,
     has_last: bool = false,
 
-    pub fn init(fps: u16) Pacer {
-        return .{ .interval_ms = if (fps == 0) 0 else 1000 / @as(u32, fps) };
+    pub fn init(fps: u32) Pacer {
+        return .{ .interval_ms = if (fps == 0) 0 else 1000 / fps };
     }
 
     /// Slack absorbs ms rounding/jitter of 60 Hz callbacks (16/17 ms apart).
@@ -274,6 +275,17 @@ test "pacer caps frame rate" {
         now += if (i % 3 == 0) 16 else 17;
     }
     try std.testing.expectEqual(@as(u32, 60), rendered);
+    // 0 and absurdly high caps never skip a callback.
+    for ([_]u32{ 0, 1000, 4_000_000_000 }) |fps| {
+        var pu = Pacer.init(fps);
+        rendered = 0;
+        now = 0;
+        for (0..60) |i| {
+            if (pu.shouldRender(now)) rendered += 1;
+            now += if (i % 3 == 0) 16 else 17;
+        }
+        try std.testing.expectEqual(@as(u32, 60), rendered);
+    }
 }
 
 test "flash tiers" {

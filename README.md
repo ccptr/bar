@@ -130,6 +130,8 @@ once.
   requests another callback only while something is still moving.
 * The fps cap (`animation.fps`, default 30): a callback that arrives sooner than
   1/fps after the last rendered frame re-requests a callback without rendering.
+  `fps = 0` removes the cap, so every frame callback renders at the display's refresh
+  rate. There is no upper limit, and any value above the refresh rate acts like 0.
 * `animation.mode = .instant` never requests a frame callback.
 
 Transitions (durations and easings are configurable under `animation`; a duration of 0

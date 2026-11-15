@@ -143,8 +143,9 @@ pub const Layout = struct {
 
 pub const Animation = struct {
     mode: enum { smooth, instant } = .smooth,
-    /// Frame-rate cap while animating.
-    fps: u16 = 30,
+    /// Frame-rate cap while animating. 0 = no cap: render on every frame callback, at the
+    /// display's refresh rate. A value above the refresh rate behaves the same as 0.
+    fps: u32 = 30,
     /// Give each pill its own desync subsurface. Off by default: on Hyprland 0.57 one
     /// surface with tight damage measured cheaper (see README, "Measurements").
     subsurfaces: bool = false,
@@ -989,7 +990,6 @@ pub fn resolve(arena: std.mem.Allocator, cfg: Config, path: []const u8, source: 
     if (b.border.width >= b.height) return r.fail("border", "bar.border.width must be smaller than bar.height", .{});
     if (cfg.pill.margin + cfg.pill.height + b.border.width > b.height)
         return r.fail("margin", "pill.margin + pill.height + border width exceed bar.height", .{});
-    if (cfg.animation.fps == 0 or cfg.animation.fps > 240) return r.fail("fps", "animation.fps must be 1..240", .{});
     const bar_bg = try r.col(b.background, "bar.background");
     if (!color.isOpaque(bar_bg)) try r.warnings.append(arena, "bar.background is not opaque: the opaque region is disabled and Hyprland must blend the bar");
     const border = try r.col(b.border.color, "bar.border.color");
@@ -1172,6 +1172,17 @@ test "bad values are rejected" {
     try testing.expectError(error.Invalid, testLoad(
         \\.{ .cpu = .{ .on_click = .{ .spawn = "foo 'bar" } } }
     , &d, a.allocator()));
+}
+
+test "fps accepts 0 (uncapped) and has no upper limit" {
+    var a = std.heap.ArenaAllocator.init(testing.allocator);
+    defer a.deinit();
+    var d: Diag = .{};
+    const zero = try testLoad(".{ .animation = .{ .fps = 0 } }", &d, a.allocator());
+    try testing.expectEqual(@as(u32, 0), zero.raw.animation.fps);
+    const big = try testLoad(".{ .animation = .{ .fps = 100000 } }", &d, a.allocator());
+    try testing.expectEqual(@as(u32, 100000), big.raw.animation.fps);
+    try testing.expectError(error.ParseZon, testLoad(".{ .animation = .{ .fps = -1 } }", &d, a.allocator()));
 }
 
 test "named instances and actions" {
