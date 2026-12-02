@@ -75,7 +75,7 @@
     .layout = .{
         .left = .{ "workspaces", "submap" },
         .center = .{"clock"},
-        .right = .{ "network#vpn", "network", "volume", "backlight", "power_profile", "cpu", "memory", "battery" },
+        .right = .{ "network#vpn", "network", "volume", "backlight", "power_profile", "cpu", "memory", "disk", "battery" },
     },
 
     .animation = .{
@@ -322,6 +322,38 @@
         .icon = "\u{f061a}",
         .interval = 30, // seconds between /proc/meminfo reads
         .states = .{ .warning = 75, .critical = 90 },
+        .color_warning = "gold",
+        .color_critical = "rose",
+        .bg = null,
+        .fg = null,
+        .hover_bg = null,
+        .radius = null,
+        .height = null,
+        .padding = null,
+        .pill = true,
+        .bold = false,
+        .hover = true,
+        .max_length = 0,
+        .hide_when_empty = true,
+        .on_click = .{ .spawn = "footclient -e btop" },
+        .on_click_right = .none,
+        .on_click_middle = .none,
+        .on_scroll_up = .none,
+        .on_scroll_down = .none,
+    },
+
+    .disk = .{
+        // Block device name ("nvme0n1", "sda", "dm-0", or a partition like "sda2").
+        // null = the physical disk under "/" (partitions and dm-crypt/LVM followed down).
+        .device = null,
+        // placeholders: icon, usage (% of time the device was busy, like iostat %util),
+        // read, write (bytes/s: "512B", "9.5K", "120M"), latency (average ms per I/O)
+        .format = "{icon:sage}  {usage}%",
+        .format_hover = "{icon:sage}  {usage}%  r {read}/s  w {write}/s  {latency} ms", // under the pointer
+        .icon = "\u{f02ca}",
+        .interval = 10, // seconds between /sys/class/block/<device>/stat reads
+        .interval_hover = 2, // seconds between reads while hovered (0 = keep interval)
+        .states = .{ .warning = 70, .critical = 90 }, // on usage
         .color_warning = "gold",
         .color_critical = "rose",
         .bg = null,

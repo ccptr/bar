@@ -759,8 +759,9 @@ pub const App = struct {
         const name = sys.env("BAR_TEST_HOVER") orelse "cpu";
         self.tick();
         var cx = self.ctx();
-        for (self.modules) |*m| if (std.mem.eql(u8, m.spec.name, name)) {
+        for (self.modules, 0..) |*m, i| if (std.mem.eql(u8, m.spec.name, name)) {
             m.setHover(&cx, !m.hovered);
+            if (m.spec.kind == .disk) self.src.diskHover(self, i, !m.st.disk.hovered);
             self.need_flush = true;
         };
     }
@@ -833,8 +834,12 @@ pub const App = struct {
             if (self.ptr.hover) |old| {
                 self.modules[old].setHover(&cx, false);
                 if (self.modules[old].spec.kind == .workspaces) M.workspaces.hover(&self.modules[old], &cx, null);
+                if (self.modules[old].spec.kind == .disk) self.src.diskHover(self, old, false);
             }
-            if (hit) |new| self.modules[new].setHover(&cx, true);
+            if (hit) |new| {
+                self.modules[new].setHover(&cx, true);
+                if (self.modules[new].spec.kind == .disk) self.src.diskHover(self, new, true);
+            }
             self.ptr.hover = hit;
             self.need_flush = true;
         }

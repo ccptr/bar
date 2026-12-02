@@ -86,7 +86,8 @@ PipeWire runs with `context.num-data-loops = 0` and without module-rt.
 **No periodic wakeups unless a module polls.**
 * The clock uses a `CLOCK_REALTIME` timerfd armed at each minute boundary
   (`TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET`, so suspend and clock changes re-arm it).
-* cpu (10 s), memory (30 s), Wi-Fi signal (30 s, only on Wi-Fi) and battery (60 s)
+* cpu (10 s), memory (30 s), disk (10 s; 2 s while hovered), Wi-Fi signal (30 s,
+  only on Wi-Fi) and battery (60 s)
   share one monotonic scheduler timerfd. Deadlines align to multiples of their
   interval, so they coalesce: 6 wakeups a minute instead of 11.
 * Hyprland: socket2 events (`workspacev2`, `focusedmonv2`, `openwindow`,
@@ -153,7 +154,8 @@ turns one off):
 | Workspace dot state | color fade (empty / occupied / urgent / hover) | 120 ms |
 | Pill hover | background base → raised and back | 100 ms |
 | Value change | text changes at once; the pill width animates if it changes | 120 ms |
-| cpu/memory warning | text color fade | 200 ms |
+| cpu/memory/disk warning | text color fade | 200 ms |
+| Disk hover | pill widens to `format_hover` (read/write speed, latency) | 120 ms |
 | VPN / network up/down | icon color fade (the icon itself swaps immediately) | 200 ms |
 
 **Low-battery flash**: a phase machine on a periodic timerfd at half the tier's

@@ -18,6 +18,9 @@ const Filler = struct {
         if (std.mem.eql(u8, name, "usage")) return out.putInt(9, col);
         if (std.mem.eql(u8, name, "percentage")) return out.putInt(48, col);
         if (std.mem.eql(u8, name, "capacity")) return out.putInt(19, col);
+        if (std.mem.eql(u8, name, "read")) return out.putUtf8("12M", col);
+        if (std.mem.eql(u8, name, "write")) return out.putUtf8("640K", col);
+        if (std.mem.eql(u8, name, "latency")) return out.putUtf8("0.21", col);
         out.putUtf8("demo", col);
     }
 };
@@ -34,6 +37,7 @@ pub fn fill(m: *M.Module, ctx: *const M.Ctx) void {
         .power_profile => |s| format.expand(s.format, &t, Filler{ .kind = .power_profile, .icon = s.icons[1] }),
         .cpu => |s| format.expand(s.format, &t, Filler{ .kind = .cpu, .icon = s.icon }),
         .memory => |s| format.expand(s.format, &t, Filler{ .kind = .memory, .icon = s.icon }),
+        .disk => |s| format.expand(s.format, &t, Filler{ .kind = .disk, .icon = s.icon }),
         .battery => |s| format.expand(s.formats[1], &t, Filler{ .kind = .battery, .icon = s.icon_charging }),
     }
     m.setText(ctx, &t);

@@ -138,7 +138,7 @@ pub const Pill = struct {
 pub const Layout = struct {
     left: []const []const u8 = &.{ "workspaces", "submap" },
     center: []const []const u8 = &.{"clock"},
-    right: []const []const u8 = &.{ "network#vpn", "network", "volume", "backlight", "power_profile", "cpu", "memory", "battery" },
+    right: []const []const u8 = &.{ "network#vpn", "network", "volume", "backlight", "power_profile", "cpu", "memory", "disk", "battery" },
 };
 
 pub const Animation = struct {
@@ -277,6 +277,25 @@ pub const Memory = Mod(struct {
     color_critical: []const u8 = "rose",
 }, .{ .on_click = .{ .spawn = "footclient -e btop" } });
 
+pub const Disk = Mod(struct {
+    /// Block device name ("nvme0n1", "sda", "dm-0", a partition like "sda2"); null =
+    /// the physical disk under "/" (partitions and dm-crypt/LVM followed down).
+    device: ?[]const u8 = null,
+    /// Placeholders: icon, usage (% of time busy), read, write (bytes/s, e.g. "12M"),
+    /// latency (average ms per read/write).
+    format: []const u8 = "{icon:sage}  {usage}%",
+    /// Shown while the pointer is over the module.
+    format_hover: []const u8 = "{icon:sage}  {usage}%  r {read}/s  w {write}/s  {latency} ms",
+    icon: []const u8 = "\u{f02ca}",
+    /// Seconds between stat reads (values are averages over this window).
+    interval: u32 = 10,
+    /// Seconds between reads while hovered (0 = keep `interval`).
+    interval_hover: u32 = 2,
+    states: States = .{ .warning = 70, .critical = 90 },
+    color_warning: []const u8 = "gold",
+    color_critical: []const u8 = "rose",
+}, .{ .on_click = .{ .spawn = "footclient -e btop" } });
+
 pub const FlashTierCfg = struct {
     /// Applies when capacity <= below (the tightest matching tier wins).
     below: u8,
@@ -336,6 +355,7 @@ pub const Instance = struct {
     power_profile: ?PowerProfile = null,
     cpu: ?Cpu = null,
     memory: ?Memory = null,
+    disk: ?Disk = null,
     battery: ?Battery = null,
 };
 
@@ -356,6 +376,7 @@ pub const Config = struct {
     power_profile: PowerProfile = .{},
     cpu: Cpu = .{},
     memory: Memory = .{},
+    disk: Disk = .{},
     battery: Battery = .{},
     instances: []const Instance = &.{},
     /// Watch the config directory (one inotify watch) and reload on change.
@@ -371,7 +392,7 @@ pub const Config = struct {
 /// Layout arrays and scheduler job slots are fixed-size; the last slots are reserved.
 pub const max_modules = 48;
 
-pub const Kind = enum { workspaces, submap, clock, network, volume, backlight, power_profile, cpu, memory, battery };
+pub const Kind = enum { workspaces, submap, clock, network, volume, backlight, power_profile, cpu, memory, disk, battery };
 
 pub fn placeholders(kind: Kind) []const []const u8 {
     return switch (kind) {
@@ -384,6 +405,7 @@ pub fn placeholders(kind: Kind) []const []const u8 {
         .power_profile => &.{ "icon", "profile" },
         .cpu => &.{ "icon", "usage" },
         .memory => &.{ "icon", "percentage" },
+        .disk => &.{ "icon", "usage", "read", "write", "latency" },
         .battery => &.{ "icon", "capacity" },
     };
 }
@@ -439,6 +461,18 @@ pub const Spec = union(Kind) {
     power_profile: struct { format: format.Format, icons: [3]u21, bg_performance: Argb },
     cpu: StatSpec,
     memory: StatSpec,
+    disk: struct {
+        device: ?[]const u8,
+        format: format.Format,
+        format_hover: format.Format,
+        icon: u21,
+        interval: u32,
+        interval_hover: u32,
+        warning: ?u8,
+        critical: ?u8,
+        color_warning: Argb,
+        color_critical: Argb,
+    },
     battery: struct {
         bat: []const u8,
         adapter: []const u8,
@@ -861,7 +895,7 @@ const Resolver = struct {
         const hash = std.mem.indexOfScalar(u8, name, '#');
         const kind_str = if (hash) |h| name[0..h] else name;
         const kind = std.meta.stringToEnum(Kind, kind_str) orelse
-            return self.fail(name, "unknown module '{s}' in layout (known: workspaces, submap, clock, network, volume, backlight, power_profile, cpu, memory, battery)", .{name});
+            return self.fail(name, "unknown module '{s}' in layout (known: workspaces, submap, clock, network, volume, backlight, power_profile, cpu, memory, disk, battery)", .{name});
 
         // Find the config: a top-level field with this exact name, else an instance.
         var inst: ?*const Instance = null;
@@ -940,6 +974,25 @@ const Resolver = struct {
                     .color_critical = try self.col(m.color_critical, "color_critical"),
                 };
                 break :blk if (k == .cpu) .{ .cpu = v } else .{ .memory = v };
+            },
+            .disk => blk: {
+                try self.states(m.states, name);
+                if (m.interval == 0) return self.fail(name, "{s}: interval must be > 0", .{name});
+                const dev: ?[]const u8 = if (m.device) |d| (if (std.mem.startsWith(u8, d, "/dev/")) d[5..] else d) else null;
+                if (dev) |d| if (d.len == 0 or d.len > 63 or std.mem.indexOfScalar(u8, d, '/') != null)
+                    return self.fail(m.device.?, "{s}: device must be a block device name like \"nvme0n1\"", .{name});
+                break :blk .{ .disk = .{
+                    .device = dev,
+                    .format = try self.fmtc(m.format, k, "format"),
+                    .format_hover = try self.fmtc(m.format_hover, k, "format_hover"),
+                    .icon = try self.icon(m.icon, "icon"),
+                    .interval = m.interval,
+                    .interval_hover = m.interval_hover,
+                    .warning = m.states.warning,
+                    .critical = m.states.critical,
+                    .color_warning = try self.col(m.color_warning, "color_warning"),
+                    .color_critical = try self.col(m.color_critical, "color_critical"),
+                } };
             },
             .battery => blk: {
                 if (m.interval == 0) return self.fail(name, "battery.interval must be > 0", .{});
@@ -1218,7 +1271,7 @@ test "defaults resolve and match the Ember theme" {
     const l = try defaults(a.allocator(), &d);
     try testing.expectEqual(@as(Argb, 0xff14141b), l.bar_bg);
     try testing.expectEqual(@as(Argb, 0xff2a2a3a), l.border_color);
-    try testing.expectEqual(@as(usize, 11), l.modules.len);
+    try testing.expectEqual(@as(usize, 12), l.modules.len);
     try testing.expectEqualStrings("workspaces", l.modules[0].name);
     try testing.expectEqual(Side.center, l.modules[2].side);
     const vpn = l.modules[3];
@@ -1233,7 +1286,7 @@ test "defaults resolve and match the Ember theme" {
     try testing.expect(!clock.style.pill);
     try testing.expect(clock.style.bold);
     try testing.expectEqual(ResolvedAction.toggle_format, clock.actions[0]);
-    const bat = l.modules[10].spec.battery;
+    const bat = l.modules[11].spec.battery;
     try testing.expectEqual(@as(usize, 5), bat.tiers.len);
     try testing.expectEqual(@as(Argb, 0xffe7c787), bat.tiers[0].tone);
     try testing.expectEqual(@as(u21, 0xf0083), bat.tiers[3].icon);
@@ -1255,7 +1308,7 @@ test "partial override keeps other defaults" {
     const l = try testLoad(
         \\.{ .battery = .{ .flash = .{ .ignore_charging = true } }, .colors = .{ .ember = "#ff0000" } }
     , &d, a.allocator());
-    const bat = l.modules[10].spec.battery;
+    const bat = l.modules[11].spec.battery;
     try testing.expect(bat.ignore_charging);
     try testing.expectEqual(@as(usize, 5), bat.tiers.len); // tiers still default
     try testing.expectEqual(@as(u32, 60), bat.interval);

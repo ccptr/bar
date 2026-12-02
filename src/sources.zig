@@ -158,6 +158,7 @@ pub const Sources = struct {
         for (a.modules) |*m| switch (m.spec.kind) {
             .cpu => M.cpu.stop(m),
             .memory => M.memory.stop(m),
+            .disk => M.disk.stop(m),
             .backlight => M.backlight.stop(m),
             else => {},
         };
@@ -498,6 +499,10 @@ pub const Sources = struct {
                 M.memory.start(m, &cx);
                 self.sched.every(i, @as(u64, m.spec.spec.memory.interval) * 1000, now);
             },
+            .disk => {
+                M.disk.start(m, &cx);
+                if (m.st.disk.fd >= 0) self.sched.every(i, @as(u64, m.spec.spec.disk.interval) * 1000, now);
+            },
             .battery => {
                 M.battery.start(m, &cx);
                 if (m.available and !m.st.battery.fake) self.sched.every(i, @as(u64, m.spec.spec.battery.interval) * 1000, now);
@@ -527,6 +532,7 @@ pub const Sources = struct {
             switch (m.spec.kind) {
                 .cpu => M.cpu.poll(m, &cx),
                 .memory => M.memory.poll(m, &cx),
+                .disk => M.disk.poll(m, &cx),
                 .battery => if (M.battery.read(m)) self.batteryApply(a, m, i, &cx),
                 .network => M.network.refreshSignal(m, &cx, &self.wifi),
                 else => {},
@@ -534,6 +540,20 @@ pub const Sources = struct {
         }
         self.armSched();
         a.touch();
+    }
+
+    /// Pointer entered/left a disk module: swap formats and poll faster while hovered.
+    pub fn diskHover(self: *Sources, a: *App, i: usize, h: bool) void {
+        const m = &a.modules[i];
+        if (m.st.disk.hovered == h) return;
+        var cx = a.ctx();
+        M.disk.hover(m, &cx, h);
+        if (m.st.disk.fd < 0) return;
+        const sp = m.spec.spec.disk;
+        if (sp.interval_hover == 0 or sp.interval_hover == sp.interval) return;
+        const iv = if (h) sp.interval_hover else sp.interval;
+        self.sched.every(i, @as(u64, iv) * 1000, sys.monotonicMs());
+        self.armSched();
     }
 
     fn batteryApply(self: *Sources, a: *App, m: *M.Module, i: usize, cx: *const M.Ctx) void {

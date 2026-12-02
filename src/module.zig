@@ -17,6 +17,7 @@ pub const backlight = @import("modules/backlight.zig");
 pub const power_profile = @import("modules/power_profile.zig");
 pub const cpu = @import("modules/cpu.zig");
 pub const memory = @import("modules/memory.zig");
+pub const disk = @import("modules/disk.zig");
 pub const battery = @import("modules/battery.zig");
 
 const Argb = color.Argb;
@@ -31,6 +32,7 @@ pub const State = union(config.Kind) {
     power_profile: power_profile.State,
     cpu: cpu.State,
     memory: memory.State,
+    disk: disk.State,
     battery: battery.State,
 };
 
@@ -311,6 +313,7 @@ fn placeholderCells(kind: config.Kind, id: u8, max_length: u16) i32 {
     if (eq(u8, name, "ifname")) return 15;
     if (eq(u8, name, "profile")) return 11;
     if (eq(u8, name, "year")) return 4;
+    if (eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "latency")) return 4;
     if (eq(u8, name, "weekday") or eq(u8, name, "month")) return 3;
     return 3; // numbers: up to "100"
 }
