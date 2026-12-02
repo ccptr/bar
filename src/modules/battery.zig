@@ -48,18 +48,24 @@ pub fn parseFile(buf: []const u8) Reading {
     return r;
 }
 
-/// discharging=0, charging=1, plugged=2, full=3
-pub fn formatIndex(status: Status) usize {
+/// discharging=0, charging=1, plugged=2, full=3. A battery still reporting
+/// "Discharging" while the adapter is online (the status lags the AC uevent) counts as plugged.
+pub fn formatIndex(status: Status, ac_online: ?bool) usize {
     return switch (status) {
-        .discharging => 0,
+        .discharging => if (ac_online == true) 2 else 0,
         .charging => 1,
         .not_charging, .unknown => 2,
         .full => 3,
     };
 }
 
-pub fn flashEligible(status: Status, ignore_charging: bool) bool {
-    return status == .discharging or (ignore_charging and status != .full);
+/// Flash while discharging, unless ignore_charging (then any status but full).
+/// Discharging with the adapter online flashes only if discharging_on_ac.
+pub fn flashEligible(status: Status, ac_online: ?bool, ignore_charging: bool, discharging_on_ac: bool) bool {
+    if (status == .full) return false;
+    if (ignore_charging) return true;
+    if (status != .discharging) return false;
+    return ac_online != true or discharging_on_ac;
 }
 
 pub fn start(m: *M.Module, ctx: *const M.Ctx) void {
@@ -93,7 +99,7 @@ pub fn read(m: *M.Module) bool {
     return s.have;
 }
 
-pub const UeventResult = enum { none, changed, reread_soon };
+pub const UeventResult = enum { none, changed, changed_reread_soon };
 
 pub fn onUevent(m: *M.Module, u: *const netlink.Uevent) UeventResult {
     const s = &m.st.battery;
@@ -115,8 +121,9 @@ pub fn onUevent(m: *M.Module, u: *const netlink.Uevent) UeventResult {
     }
     if (std.mem.eql(u8, u.ps_name, sp.adapter)) {
         s.ac_online = u.ps_online;
-        // The battery's status follows a moment later; read it once then.
-        return .reread_soon;
+        // Apply now (the icon switches to plugged at once); the battery's status
+        // follows a moment later, so read it once then.
+        return .changed_reread_soon;
     }
     return .none;
 }
@@ -135,10 +142,10 @@ pub fn apply(m: *M.Module, ctx: *const M.Ctx) anim.Flash.Change {
     const sp = m.spec.spec.battery;
     if (!s.have) return .none;
 
-    const tier: ?usize = if (sp.flash_enabled and flashEligible(s.status, sp.ignore_charging)) anim.flashTier(sp.tiers, s.capacity) else null;
+    const tier: ?usize = if (sp.flash_enabled and flashEligible(s.status, s.ac_online, sp.ignore_charging, sp.discharging_on_ac)) anim.flashTier(sp.tiers, s.capacity) else null;
     const change = s.flash.update(tier);
 
-    const fi = formatIndex(s.status);
+    const fi = formatIndex(s.status, s.ac_online);
     var icon: u21 = switch (fi) {
         1 => sp.icon_charging,
         2 => sp.icon_plugged,
@@ -214,10 +221,18 @@ test "battery parsing and states" {
     const r = parseFile("POWER_SUPPLY_NAME=BAT0\nPOWER_SUPPLY_STATUS=Discharging\nPOWER_SUPPLY_CAPACITY=19\n");
     try std.testing.expectEqual(@as(?u8, 19), r.capacity);
     try std.testing.expectEqual(@as(?Status, .discharging), r.status);
-    try std.testing.expectEqual(@as(usize, 2), formatIndex(.not_charging));
-    try std.testing.expectEqual(@as(usize, 3), formatIndex(.full));
-    try std.testing.expect(flashEligible(.discharging, false));
-    try std.testing.expect(!flashEligible(.charging, false));
-    try std.testing.expect(flashEligible(.charging, true));
-    try std.testing.expect(!flashEligible(.full, true));
+    try std.testing.expectEqual(@as(usize, 0), formatIndex(.discharging, null));
+    try std.testing.expectEqual(@as(usize, 0), formatIndex(.discharging, false));
+    try std.testing.expectEqual(@as(usize, 2), formatIndex(.discharging, true));
+    try std.testing.expectEqual(@as(usize, 1), formatIndex(.charging, true));
+    try std.testing.expectEqual(@as(usize, 2), formatIndex(.not_charging, true));
+    try std.testing.expectEqual(@as(usize, 3), formatIndex(.full, true));
+    try std.testing.expect(flashEligible(.discharging, null, false, true));
+    try std.testing.expect(flashEligible(.discharging, false, false, false));
+    try std.testing.expect(flashEligible(.discharging, true, false, true)); // plugged, still discharging
+    try std.testing.expect(!flashEligible(.discharging, true, false, false)); // ...unless disabled
+    try std.testing.expect(!flashEligible(.charging, true, false, true));
+    try std.testing.expect(!flashEligible(.not_charging, true, false, true));
+    try std.testing.expect(flashEligible(.charging, true, true, false));
+    try std.testing.expect(!flashEligible(.full, true, true, true));
 }

@@ -306,6 +306,9 @@ pub const Battery = Mod(struct {
         enabled: bool = true,
         /// Also flash while charging / plugged in.
         ignore_charging: bool = false,
+        /// Flash when the adapter is online but the battery still reports discharging
+        /// (status lag after plugging in, or a charger too weak for the load).
+        discharging_on_ac: bool = true,
         /// Fade length at each flip, as a fraction of half a cycle...
         fade_fraction: f32 = 0.25,
         /// ...capped at this many ms.
@@ -447,6 +450,7 @@ pub const Spec = union(Kind) {
         icon_full: u21,
         flash_enabled: bool,
         ignore_charging: bool,
+        discharging_on_ac: bool,
         fade_permille: u32,
         fade_max_ms: u32,
         tiers: []const anim.FlashTier,
@@ -963,6 +967,7 @@ const Resolver = struct {
                     .icon_full = try self.icon(m.icon_full, "icon_full"),
                     .flash_enabled = m.flash.enabled,
                     .ignore_charging = m.flash.ignore_charging,
+                    .discharging_on_ac = m.flash.discharging_on_ac,
                     .fade_permille = @intFromFloat(m.flash.fade_fraction * 1000),
                     .fade_max_ms = @min(m.flash.fade_max_ms, cfg.animation.flash_edge.ms),
                     .tiers = tiers,
@@ -1233,6 +1238,7 @@ test "defaults resolve and match the Ember theme" {
     try testing.expectEqual(@as(Argb, 0xffe7c787), bat.tiers[0].tone);
     try testing.expectEqual(@as(u21, 0xf0083), bat.tiers[3].icon);
     try testing.expect(!bat.ignore_charging);
+    try testing.expect(bat.discharging_on_ac);
     try testing.expectEqual(@as(u32, 250), bat.fade_permille);
     const vol = l.modules[5];
     try testing.expectEqual(@as(i8, 1), vol.actions[3].volume_step);

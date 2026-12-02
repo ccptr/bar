@@ -359,7 +359,8 @@
         .icon_full = "\u{f0079}",
         .flash = .{
             .enabled = true, // low-battery flash
-            .ignore_charging = false, // also flash while charging / plugged in
+            .ignore_charging = false, // true = also flash while charging / plugged in
+            .discharging_on_ac = true, // flash when plugged in but the battery still reports discharging
             .fade_fraction = 0.25, // fade at each flip = this fraction of half a cycle...
             .fade_max_ms = 180, // ...capped here (and by animation.flash_edge.ms)
             // Tightest matching tier (capacity <= below) wins. cycle_ms = one full on/off cycle.

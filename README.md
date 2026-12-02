@@ -54,7 +54,7 @@ bar: error: /home/dev/.config/bar/config.zon:3:6: unknown field 'colour'
 bar: error: config.zon:1:16: format: unknown placeholder '{load}' in format "{icon} {load}%" (available: icon, usage)
 ```
 
-Your installed `~/.config/bar/config.zon` contains only `battery.flash.ignore_charging = true`.
+By default the battery flashes only while it reports discharging: once it reports charging, plugged or full it stops and shows that icon. If the adapter is online but the battery still reports discharging, it shows the plugged icon and keeps flashing; `battery.flash.discharging_on_ac = false` stops the flash in that case. `battery.flash.ignore_charging = true` flashes on AC regardless.
 
 **Format strings**: `{name}` inserts a value, `{name:color}` colors it, `{:color}…{:}`
 is a color span, and `{{`/`}}` are literal braces. Colors are palette names or

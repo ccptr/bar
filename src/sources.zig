@@ -309,7 +309,10 @@ pub const Sources = struct {
                     switch (M.battery.onUevent(m, &u)) {
                         .none => {},
                         .changed => self.batteryApply(a, m, i, &cx),
-                        .reread_soon => self.sched.soon(i, 2000, now),
+                        .changed_reread_soon => {
+                            self.batteryApply(a, m, i, &cx);
+                            self.sched.soon(i, 2000, now);
+                        },
                     }
                 };
             } else if (std.mem.eql(u8, u.subsystem, "backlight")) {
