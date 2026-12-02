@@ -50,14 +50,13 @@ pub fn percent(cur: u32, max: u32) u32 {
     return @intCast((@as(u64, cur) * 100 + max / 2) / max);
 }
 
-/// Raw value for a step of `step` percent; always moves at least one raw unit.
+/// Raw value for a step of `step` percent (0..100%); always moves at least one raw unit.
 pub fn stepRaw(cur: u32, max: u32, step: i8) u32 {
     const pct: i32 = @intCast(percent(cur, max));
-    const target_pct = std.math.clamp(pct + step, 1, 100);
+    const target_pct = std.math.clamp(pct + step, 0, 100);
     var raw: i64 = @intCast((@as(u64, @intCast(target_pct)) * max + 50) / 100);
     if (raw == cur) raw += if (step > 0) 1 else -1;
-    const lo: i64 = @max(1, max / 100);
-    return @intCast(std.math.clamp(raw, lo, max));
+    return @intCast(std.math.clamp(raw, 0, max));
 }
 
 const Fill = struct {
@@ -85,7 +84,10 @@ test "backlight percent and steps" {
     const down = stepRaw(9697, 19393, -1);
     try std.testing.expectEqual(@as(u32, 49), percent(down, 19393));
     try std.testing.expectEqual(@as(u32, 19393), stepRaw(19393, 19393, 1));
-    try std.testing.expect(stepRaw(200, 19393, -1) >= 193); // floor at 1%
+    try std.testing.expectEqual(@as(u32, 0), stepRaw(200, 19393, -1)); // 1% -> 0%
+    try std.testing.expectEqual(@as(u32, 0), stepRaw(0, 19393, -1)); // stays at 0
+    try std.testing.expectEqual(@as(u32, 1), percent(stepRaw(0, 19393, 1), 19393)); // 0% -> 1%
+    try std.testing.expectEqual(@as(u32, 0), stepRaw(1, 10, -1));
     // Small max: a step always moves.
     try std.testing.expectEqual(@as(u32, 8), stepRaw(7, 10, 1));
 }
